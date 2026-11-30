@@ -12,6 +12,20 @@ case "${2:-all}" in
     tileops-dispatch-manifest) modes=(sweep); projection=cube_full; label="tileops-dispatch-$(date +%Y%m%d-%H%M%S)-$$" ;;
     tileops-dispatch-b4) modes=(sweep); projection=cube_full; label=tileops-spec-dispatch-b4 ;;
     vllm-scheduler-b4) modes=(sweep); projection=cube_full; label="vllm-scheduler-$(date +%Y%m%d-%H%M%S)-$$" ;;
+    vllm-sweep-windows)
+        rounds="${3:-8}"
+        if [[ ! "$rounds" =~ ^[1-9][0-9]?$ ]]; then
+            echo "vllm-sweep-windows requires 1 to 99 rounds" >&2
+            exit 2
+        fi
+        modes=()
+        for ((round=1; round<=rounds; round++)); do
+            modes+=("$round")
+        done
+        projection=cube_full
+        label="vllm-windows-card$card-$(date +%Y%m%d-%H%M%S)-$$"
+        export FGW_MHC_VLLM_SWEEP_WINDOWS=1
+        ;;
     sweep-b4) modes=(sweep); projection=cube_full; label=tileops-spec ;;
     validate-eager-manifest|validate-allocator-manifest)
         repo="${FGW_MHC_TILEOPS_REPO:-../TileOPs-mhc-output-check}"
@@ -57,7 +71,7 @@ case "${2:-all}" in
     tiling-large) modes=(tiling); label=tileops-spec ;;
     large-k512-post-double) modes=(large-k512-post-double); projection=cube_m_only_k512_batched; label=tileops-spec ;;
     profile-n4096-post-double) modes=(large-k512-post-double-profile); projection=cube_m_only_k512_batched; label=tileops-spec ;;
-    *) echo "Usage: $0 [card] [all|tuned-pair|profile-b4|sweep-b4|vllm-scheduler-b4|tileops-dispatch-b4|tileops-dispatch-manifest|compare-b4|direct-b4|allocate-b4|allocator-ab-b4|validate-b4|validate-manifest|validate-eager-manifest|validate-allocator-manifest|large-pair|large-stages|large-k512-pair|large-k512-stages|large-k512-deferred-pair|large-k512-s2|large-k512-batched|profile-n4096|tiling-large|large-k512-post-double|profile-n4096-post-double]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [card] [all|tuned-pair|profile-b4|sweep-b4|vllm-scheduler-b4|vllm-sweep-windows|tileops-dispatch-b4|tileops-dispatch-manifest|compare-b4|direct-b4|allocate-b4|allocator-ab-b4|validate-b4|validate-manifest|validate-eager-manifest|validate-allocator-manifest|large-pair|large-stages|large-k512-pair|large-k512-stages|large-k512-deferred-pair|large-k512-s2|large-k512-batched|profile-n4096|tiling-large|large-k512-post-double|profile-n4096-post-double] [rounds for vllm-sweep-windows]" >&2; exit 2 ;;
 esac
 export ASCEND_RT_VISIBLE_DEVICES="$card"
 devices=(--device /dev/davinci_manager)
@@ -67,6 +81,10 @@ for node in /dev/davinci[0-9]* /dev/hisi_hdc /dev/ummu /dev/uburma; do
     fi
 done
 
+vllm_only=false
+if [[ "$requested_mode" == vllm-scheduler-b4 || "$requested_mode" == vllm-sweep-windows ]]; then
+    vllm_only=true
+fi
 validate=false
 if [[ "$requested_mode" == validate-b4 || "$requested_mode" == validate-manifest ]]; then
     validate=true
@@ -77,7 +95,7 @@ if [[ "$requested_mode" == validate-manifest && "${FGW_MHC_MANIFEST_LOCAL_ONLY:-
 fi
 validation_csvs=()
 for mode in "${modes[@]}"; do
-    if [[ "$validate" == true ]]; then
+    if [[ "$validate" == true || "$requested_mode" == vllm-sweep-windows ]]; then
         round="$mode"
         mode=sweep
     fi
@@ -88,12 +106,14 @@ for mode in "${modes[@]}"; do
     prefix="$label-$mode-card$card"
     if [[ "$validate" == true ]]; then
         prefix="$label-round$round"
-        validation_csvs+=("$prefix-tilelang.csv" "$prefix-vllm.csv")
+        if [[ "$validate" == true ]]; then
+            validation_csvs+=("$prefix-tilelang.csv" "$prefix-vllm.csv")
+        fi
     fi
     common=(--tileops-spec --device npu:0 "${stage_args[@]}")
     if [[ "$mode" == sweep ]]; then
         common+=(--sweep-pairs 1 8 32)
-        if [[ "$requested_mode" != validate-manifest && "$requested_mode" != tileops-dispatch-manifest ]]; then
+        if [[ "$requested_mode" != validate-manifest && "$requested_mode" != tileops-dispatch-manifest && "$requested_mode" != vllm-sweep-windows ]]; then
             common+=(--batch 4)
         fi
     fi
@@ -164,7 +184,7 @@ for mode in "${modes[@]}"; do
     if [[ "$validate" == true ]] && [[ "$local_only" == false ]] && (( round % 2 == 0 )); then
         vllm_first=true
     fi
-    if [[ "$mode" != tiling && "$vllm_first" == false && "$requested_mode" != vllm-scheduler-b4 ]]; then
+    if [[ "$mode" != tiling && "$vllm_first" == false && "$vllm_only" == false ]]; then
         run_tilelang
     fi
     if [[ "$mode" != large-m-only && "$local_only" == false ]]; then
@@ -203,7 +223,7 @@ for mode in "${modes[@]}"; do
         fi
         run_vllm
     fi
-    if [[ "$requested_mode" == vllm-scheduler-b4 ]]; then
+    if [[ "$vllm_only" == true ]]; then
         continue
     fi
     if [[ "$vllm_first" == true ]]; then
