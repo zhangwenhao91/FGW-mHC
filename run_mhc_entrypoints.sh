@@ -5,9 +5,9 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 card="${1:-4}"
 mode="${4:-all}"
 case "$mode" in
-    all) default_candidate=../TileOPs-mhc-clean ;;
+    all|tilelang) default_candidate=../TileOPs-mhc-clean ;;
     native) default_candidate=../TileOPs-mhc-output-check ;;
-    *) printf 'Usage: %s [card] [candidate checkout] [original checkout] [all|native]\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s [card] [candidate checkout] [original checkout] [all|native|tilelang]\n' "$0" >&2; exit 2 ;;
 esac
 candidate="${2:-$default_candidate}"
 baseline="${3:-../TileOPs-mhc-baseline}"
@@ -17,18 +17,25 @@ for repo in "$candidate" "$baseline"; do
 done
 
 prefix="manifest-entrypoints-card$card-$(date +%Y%m%d-%H%M%S)-$$"
-if [[ "$mode" == native ]]; then
+if [[ "$mode" != all ]]; then
     original=8a6fa75f084a9196b79e2236e8e20c4eeb1e6b21
     if [[ "$(git -C "$baseline" rev-parse HEAD)" != "$original" ]]; then
         printf 'Expected the original TileOPs revision %s in %s\n' "$original" "$baseline" >&2
         exit 2
     fi
-    for feature in TILEOPS_MHC_CPP_PRE_RUNNER TILEOPS_MHC_CPP_POST_RUNNER TILEOPS_MHC_NATIVE_RESULT_CHECK; do
-        if ! git -C "$candidate" grep -q "$feature" HEAD -- src/tileops; then
-            printf 'TileOPs candidate lacks %s: %s\n' "$feature" "$candidate" >&2
-            exit 2
-        fi
-    done
+    enabled=0
+    if [[ "$mode" == native ]]; then
+        enabled=1
+        for feature in TILEOPS_MHC_CPP_PRE_RUNNER TILEOPS_MHC_CPP_POST_RUNNER TILEOPS_MHC_NATIVE_RESULT_CHECK; do
+            if ! git -C "$candidate" grep -q "$feature" HEAD -- src/tileops; then
+                printf 'TileOPs candidate lacks %s: %s\n' "$feature" "$candidate" >&2
+                exit 2
+            fi
+        done
+    elif [[ "$(git -C "$candidate" rev-parse HEAD)" != 15d43bf* ]]; then
+        printf 'Expected the TileLang-only revision 15d43bf in %s\n' "$candidate" >&2
+        exit 2
+    fi
     export ASCEND_RT_VISIBLE_DEVICES="$card"
     export TILEOPS_MHC_PRE_K512=0 TILEOPS_MHC_SIMD_PRE_REDUCE=0 TILEOPS_MHC_PRE_SKIP_PADDING=0
     export TILEOPS_MHC_PRE_VALID_ROW_STORES=0 TILEOPS_MHC_PRE_HOIST_WEIGHTS=0 TILEOPS_MHC_CPP_PRE_ALLOCATOR=0
@@ -46,13 +53,20 @@ if [[ "$mode" == native ]]; then
     }
     for round in 1 2 3 4; do
         if ((round % 2 == 1)); then
-            run_public candidate "$candidate" 1
+            run_public candidate "$candidate" "$enabled"
             run_public baseline "$baseline" 0
         else
             run_public baseline "$baseline" 0
-            run_public candidate "$candidate" 1
+            run_public candidate "$candidate" "$enabled"
         fi
     done
+    if [[ "$mode" == tilelang ]]; then
+        FGW_MHC_TILEOPS_REPO="$candidate" FGW_MHC_MANIFEST_LOCAL_ONLY=0 FGW_MHC_MANIFEST_PROJECTION=cube_full \
+            FGW_MHC_TIMING_PREFIX="$prefix-public" FGW_MHC_COMPARE_PADDING_B4=0 \
+            TILEOPS_MHC_CPP_PRE_RUNNER=0 TILEOPS_MHC_CPP_POST_RUNNER=0 TILEOPS_MHC_NATIVE_RESULT_CHECK=0 \
+            FGW_MHC_VLLM_SWEEP_WINDOWS=0 FGW_MHC_VLLM_TIMING_DIAGNOSTICS=0 FGW_MHC_VLLM_TIMELINE=0 \
+            bash run_tileops_spec_vllm.sh "$card" validate-manifest
+    fi
 else
     FGW_MHC_TILEOPS_REPO= FGW_MHC_MANIFEST_LOCAL_ONLY=0 FGW_MHC_MANIFEST_PROJECTION=tileops_tuned FGW_MHC_CPP_PRE_ALLOCATOR=0 \
         FGW_MHC_TIMING_PREFIX="$prefix-fgw" bash run_tileops_spec_vllm.sh "$card" validate-manifest
@@ -88,6 +102,8 @@ with open(f"{prefix}-results.csv", "w", newline="") as output:
     comparisons = [("tileops_candidate_vs_original", "candidate", "baseline", "tilelang")]
     if mode == "all":
         comparisons.insert(0, ("fgw_vs_vllm", "fgw", "fgw", "vllm"))
+    elif mode == "tilelang":
+        comparisons.append(("tileops_public_vs_vllm", "public", "public", "vllm"))
     for label, our_tag, base_tag, base_backend in comparisons:
         trials = [(load(f"{prefix}-{our_tag}-round{i}-tilelang.csv"),
                    load(f"{prefix}-{base_tag}-round{i}-{base_backend}.csv")) for i in range(1, 5)]
