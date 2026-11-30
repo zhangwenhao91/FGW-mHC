@@ -73,7 +73,7 @@ def diagnose_vllm_scheduler(submit, torch, repeat, path):
           flush=True)
 
 
-def measure_runner_ab(torch, variants, pre_inputs, layer_out, repeat, warmup, writer):
+def measure_runner_ab(torch, variants, pre_inputs, layer_out, repeat, warmup, writer, batch, hidden):
     reference_pre, _ = next(iter(variants.values()))
     residual, _, weights = reference_pre(*pre_inputs)
     for pre, post in variants.values():
@@ -110,7 +110,7 @@ def measure_runner_ab(torch, variants, pre_inputs, layer_out, repeat, warmup, wr
                 writer.writerow((stage, index + 1, position, name, *sample))
         for name, rows in samples.items():
             event, host, wall, cpu, _ = map(median, zip(*rows, strict=True))
-            print(f"B=2 H=1920 {stage} {name}: event={event:.3f}, submit={host:.3f}, "
+            print(f"B={batch} H={hidden} {stage} {name}: event={event:.3f}, submit={host:.3f}, "
                   f"wall={wall:.3f}, submit_cpu={cpu:.3f} us", flush=True)
 
 
@@ -313,6 +313,8 @@ def main():
                         help="Alternate two TileOPs public Pre paths in one B2 process")
     parser.add_argument("--simd-pre-ab-b2", dest="runner_ab_b2", action="store_const", const="simd",
                         help="Compare SIMT and SIMD TileOPs Pre reduction in one B2 process")
+    parser.add_argument("--k512-pre-ab-b4", dest="runner_ab_b2", action="store_const", const="k512",
+                        help="Compare 256 and 512 wide TileOPs Pre splits in one B4 process")
     args = parser.parse_args()
     if args.tiling_only and (args.backend != "vllm" or args.merge or args.profile_dir
                              or args.split_stages or args.sweep_pairs):
@@ -369,11 +371,11 @@ def main():
         parser.error("--batch requires --sweep-pairs")
     tileops_repo = os.environ.get("FGW_MHC_TILEOPS_REPO") if args.backend == "tilelang" else None
     if args.runner_ab_b2 and (
-        not tileops_repo or not args.verify_b4_stream or args.batch != 2 or args.sweep_pairs != [1]
+        not tileops_repo or not args.verify_b4_stream or args.batch != (4 if args.runner_ab_b2 == "k512" else 2) or args.sweep_pairs != [1]
         or not args.tileops_spec
     ):
-        parser.error("B2 A/B requires TileOPs, --verify-mhc-stream, --tileops-spec "
-                     "and --batch 2 --sweep-pairs 1")
+        parser.error("Runner A/B requires TileOPs, --verify-mhc-stream, --tileops-spec, "
+                     "the matching --batch and --sweep-pairs 1")
     if args.tileops_host_profile and not args.compare_tileops_dispatch:
         parser.error("--tileops-host-profile requires --compare-tileops-dispatch")
     if args.compare_tileops_dispatch and not tileops_repo:
@@ -439,7 +441,7 @@ def main():
         if args.profile_dir or args.tiling_only:
             pass
         elif args.runner_ab_b2:
-            writer.writerow(("stage", "sample", "position", "variant" if args.runner_ab_b2 == "simd" else f"{args.runner_ab_b2}_runner", "event_us",
+            writer.writerow(("stage", "sample", "position", "variant" if args.runner_ab_b2 in ("simd", "k512") else f"{args.runner_ab_b2}_runner", "event_us",
                              "host_enqueue_us", "host_wall_us", "caller_enqueue_cpu_us", "caller_wall_cpu_us"))
         elif args.sweep_pairs:
             writer.writerow(("backend", "batch", "hidden", "sinkhorn_iters", "projection",
@@ -596,10 +598,15 @@ def main():
             if args.runner_ab_b2:
                 variants = {}
                 compare_simd = args.runner_ab_b2 == "simd"
+                compare_k512 = args.runner_ab_b2 == "k512"
+                compare_kernel = compare_simd or compare_k512
                 compare_pre = args.runner_ab_b2 != "post"
                 if compare_simd:
                     flag = "TILEOPS_MHC_SIMD_PRE_REDUCE"
                     names = ("simt", "simd")
+                elif compare_k512:
+                    flag = "TILEOPS_MHC_PRE_K512"
+                    names = ("k256", "k512")
                 else:
                     flag = f"TILEOPS_MHC_CPP_{args.runner_ab_b2.upper()}_RUNNER"
                     names = ("python", "native")
@@ -624,15 +631,17 @@ def main():
                                                        atol=0.01, rtol=0.01)
                             (kernel,) = (pre if compare_pre else post).iter_kernels()
                             active_runner = kernel._run_fused is not None
-                            expected_runner = compare_simd or enabled == "1"
+                            expected_runner = compare_kernel or enabled == "1"
                             if kernel._fused is None or active_runner != expected_runner:
                                 raise RuntimeError(f"Unexpected TileOPs {args.runner_ab_b2} route for {name}")
                             if compare_simd and kernel._simd_reduce != (enabled == "1"):
                                 raise RuntimeError(f"Unexpected reduction in TileOPs {name} Pre")
-                            if compare_simd:
+                            if compare_k512 and kernel._projection_chunk != (512 if enabled == "1" else 256):
+                                raise RuntimeError(f"Unexpected projection split width in TileOPs {name} Pre")
+                            if compare_kernel:
                                 (post_kernel,) = post.iter_kernels()
                                 if post_kernel._run_fused is None:
-                                    raise RuntimeError("SIMD Pre A/B requires the native Post runner")
+                                    raise RuntimeError("Pre kernel A/B requires the native Post runner")
                             if first.data_ptr() == second.data_ptr():
                                 raise RuntimeError(f"{name} Post reused a live output")
                             if any(a.data_ptr() == b.data_ptr() for a, b in
@@ -645,7 +654,7 @@ def main():
                     else:
                         os.environ[flag] = saved
                 del first, second, residual, layer_in, weights, other_pre_outputs
-                measure_runner_ab(torch, variants, (phi, x, bias), layer_out, args.repeat, args.warmup, writer)
+                measure_runner_ab(torch, variants, (phi, x, bias), layer_out, args.repeat, args.warmup, writer, batch, hidden)
                 continue
 
             if args.verify_b4_stream:

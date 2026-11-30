@@ -27,7 +27,7 @@ case "${2:-all}" in
         export FGW_MHC_VLLM_SWEEP_WINDOWS=1
         ;;
     sweep-b4) modes=(sweep); projection=cube_full; label=tileops-spec ;;
-    post-runner-ab-b2|pre-runner-ab-b2|simd-pre-ab-b2)
+    post-runner-ab-b2|pre-runner-ab-b2|simd-pre-ab-b2|k512-pre-ab-b4)
         export ASCEND_RT_VISIBLE_DEVICES="$card"
         export FGW_MHC_TILEOPS_REPO="${FGW_MHC_TILEOPS_REPO:-../TileOPs-mhc-output-check}"
         export TILEOPS_MHC_NATIVE_STORAGE_CHECK=1 TILEOPS_MHC_POST_NATIVE_STORAGE_CHECK=1
@@ -36,13 +36,18 @@ case "${2:-all}" in
         if [[ "$requested_mode" != post-runner-ab-b2 ]]; then
             export TILEOPS_MHC_CPP_POST_RUNNER=1
         fi
-        if [[ "$requested_mode" == simd-pre-ab-b2 ]]; then
+        if [[ "$requested_mode" == simd-pre-ab-b2 || "$requested_mode" == k512-pre-ab-b4 ]]; then
             export TILEOPS_MHC_CPP_PRE_RUNNER=1
         fi
-        output="tileops-${requested_mode%-b2}-card$card-$(date +%Y%m%d-%H%M%S)-$$.csv"
+        batch=2
+        if [[ "$requested_mode" == k512-pre-ab-b4 ]]; then
+            batch=4
+            export TILEOPS_MHC_SIMD_PRE_REDUCE=0
+        fi
+        output="tileops-${requested_mode%-b[24]}-card$card-$(date +%Y%m%d-%H%M%S)-$$.csv"
         printf 'TileOPs revision %s, output %s\n' "$(git -C "$FGW_MHC_TILEOPS_REPO" rev-parse HEAD)" "$output"
         exec python bench_vllm_ascend.py --backend tilelang --projection cube_full --device npu:0 \
-            --tileops-spec --batch 2 --sweep-pairs 1 --verify-mhc-stream "--$requested_mode" --output "$output"
+            --tileops-spec --batch "$batch" --sweep-pairs 1 --verify-mhc-stream "--$requested_mode" --output "$output"
         ;;
     validate-native-manifest)
         repo="${FGW_MHC_TILEOPS_REPO:-../TileOPs-mhc-output-check}"
@@ -118,7 +123,7 @@ case "${2:-all}" in
     tiling-large) modes=(tiling); label=tileops-spec ;;
     large-k512-post-double) modes=(large-k512-post-double); projection=cube_m_only_k512_batched; label=tileops-spec ;;
     profile-n4096-post-double) modes=(large-k512-post-double-profile); projection=cube_m_only_k512_batched; label=tileops-spec ;;
-    *) echo "Usage: $0 [card] [all|tuned-pair|profile-b4|sweep-b4|vllm-scheduler-b4|vllm-sweep-windows|tileops-dispatch-b4|tileops-dispatch-manifest|compare-b4|direct-b4|allocate-b4|allocator-ab-b4|validate-b4|validate-manifest|validate-eager-manifest|validate-allocator-manifest|validate-result-check-ab|validate-native-manifest|post-runner-ab-b2|pre-runner-ab-b2|simd-pre-ab-b2|large-pair|large-stages|large-k512-pair|large-k512-stages|large-k512-deferred-pair|large-k512-s2|large-k512-batched|profile-n4096|tiling-large|large-k512-post-double|profile-n4096-post-double] [rounds for vllm-sweep-windows]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [card] [all|tuned-pair|profile-b4|sweep-b4|vllm-scheduler-b4|vllm-sweep-windows|tileops-dispatch-b4|tileops-dispatch-manifest|compare-b4|direct-b4|allocate-b4|allocator-ab-b4|validate-b4|validate-manifest|validate-eager-manifest|validate-allocator-manifest|validate-result-check-ab|validate-native-manifest|post-runner-ab-b2|pre-runner-ab-b2|simd-pre-ab-b2|k512-pre-ab-b4|large-pair|large-stages|large-k512-pair|large-k512-stages|large-k512-deferred-pair|large-k512-s2|large-k512-batched|profile-n4096|tiling-large|large-k512-post-double|profile-n4096-post-double] [rounds for vllm-sweep-windows]" >&2; exit 2 ;;
 esac
 export ASCEND_RT_VISIBLE_DEVICES="$card"
 devices=(--device /dev/davinci_manager)
