@@ -315,6 +315,8 @@ def main():
                         help="Compare SIMT and SIMD TileOPs Pre reduction in one B2 process")
     parser.add_argument("--k512-pre-ab-b4", dest="runner_ab_b2", action="store_const", const="k512",
                         help="Compare 256 and 512 wide TileOPs Pre splits in one B4 process")
+    parser.add_argument("--padding-pre-ab-b4", dest="runner_ab_b2", action="store_const", const="padding",
+                        help="Compare normal and reduced padded-row work in B4 Pre")
     args = parser.parse_args()
     if args.tiling_only and (args.backend != "vllm" or args.merge or args.profile_dir
                              or args.split_stages or args.sweep_pairs):
@@ -371,7 +373,7 @@ def main():
         parser.error("--batch requires --sweep-pairs")
     tileops_repo = os.environ.get("FGW_MHC_TILEOPS_REPO") if args.backend == "tilelang" else None
     if args.runner_ab_b2 and (
-        not tileops_repo or not args.verify_b4_stream or args.batch != (4 if args.runner_ab_b2 == "k512" else 2) or args.sweep_pairs != [1]
+        not tileops_repo or not args.verify_b4_stream or args.batch != (4 if args.runner_ab_b2 in ("k512", "padding") else 2) or args.sweep_pairs != [1]
         or not args.tileops_spec
     ):
         parser.error("Runner A/B requires TileOPs, --verify-mhc-stream, --tileops-spec, "
@@ -441,7 +443,7 @@ def main():
         if args.profile_dir or args.tiling_only:
             pass
         elif args.runner_ab_b2:
-            writer.writerow(("stage", "sample", "position", "variant" if args.runner_ab_b2 in ("simd", "k512") else f"{args.runner_ab_b2}_runner", "event_us",
+            writer.writerow(("stage", "sample", "position", "variant" if args.runner_ab_b2 in ("simd", "k512", "padding") else f"{args.runner_ab_b2}_runner", "event_us",
                              "host_enqueue_us", "host_wall_us", "caller_enqueue_cpu_us", "caller_wall_cpu_us"))
         elif args.sweep_pairs:
             writer.writerow(("backend", "batch", "hidden", "sinkhorn_iters", "projection",
@@ -599,7 +601,8 @@ def main():
                 variants = {}
                 compare_simd = args.runner_ab_b2 == "simd"
                 compare_k512 = args.runner_ab_b2 == "k512"
-                compare_kernel = compare_simd or compare_k512
+                compare_padding = args.runner_ab_b2 == "padding"
+                compare_kernel = compare_simd or compare_k512 or compare_padding
                 compare_pre = args.runner_ab_b2 != "post"
                 if compare_simd:
                     flag = "TILEOPS_MHC_SIMD_PRE_REDUCE"
@@ -607,6 +610,9 @@ def main():
                 elif compare_k512:
                     flag = "TILEOPS_MHC_PRE_K512"
                     names = ("k256", "k512")
+                elif compare_padding:
+                    flag = "TILEOPS_MHC_PRE_SKIP_PADDING"
+                    names = ("baseline", "skip_padding")
                 else:
                     flag = f"TILEOPS_MHC_CPP_{args.runner_ab_b2.upper()}_RUNNER"
                     names = ("python", "native")
@@ -638,6 +644,8 @@ def main():
                                 raise RuntimeError(f"Unexpected reduction in TileOPs {name} Pre")
                             if compare_k512 and kernel._projection_chunk != (512 if enabled == "1" else 256):
                                 raise RuntimeError(f"Unexpected projection split width in TileOPs {name} Pre")
+                            if compare_padding and kernel._skip_padding != (enabled == "1"):
+                                raise RuntimeError(f"Unexpected padding policy in TileOPs {name} Pre")
                             if compare_kernel:
                                 (post_kernel,) = post.iter_kernels()
                                 if post_kernel._run_fused is None:
