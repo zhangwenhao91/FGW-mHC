@@ -6,12 +6,13 @@ import importlib
 import sys
 from pathlib import Path
 from statistics import median
+from time import perf_counter_ns
 
 
 CASES = ((1, 1280), (2, 1920), (4, 2560))
 
 
-def time_us(fn, torch, warmup, repeat):
+def time_us(fn, torch, warmup, repeat, *, telemetry=None):
     for _ in range(warmup):
         fn()
     torch.npu.synchronize()
@@ -19,11 +20,20 @@ def time_us(fn, torch, warmup, repeat):
     for _ in range(repeat):
         start = torch.npu.Event(enable_timing=True)
         end = torch.npu.Event(enable_timing=True)
+        if telemetry is not None:
+            begin = perf_counter_ns()
         start.record()
         result = fn()
         end.record()
+        if telemetry is not None:
+            queued = perf_counter_ns()
         end.synchronize()
-        samples.append(start.elapsed_time(end) * 1000)
+        if telemetry is not None:
+            finished = perf_counter_ns()
+        elapsed = start.elapsed_time(end) * 1000
+        samples.append(elapsed)
+        if telemetry is not None:
+            telemetry.append((elapsed, (queued - begin) / 1000, (finished - begin) / 1000))
         del result
     return median(samples)
 

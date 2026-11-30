@@ -575,7 +575,17 @@ def main():
                                         result = op()
                                     return result
 
-                                elapsed = time_us(op if count == 1 else submit, torch, args.warmup, args.repeat)
+                                telemetry = [] if count == 32 and os.getenv("FGW_MHC_VLLM_TIMING_DIAGNOSTICS") == "1" and args.backend == "vllm" else None
+                                elapsed = time_us(op if count == 1 else submit, torch, args.warmup, args.repeat,
+                                                  telemetry=telemetry)
+                                if telemetry:
+                                    print(f"vLLM timing B={batch} H={hidden} {order_label}, {len(telemetry)} windows",
+                                          flush=True)
+                                    for metric, series in zip(("event", "host_enqueue", "host_wall"),
+                                                              zip(*telemetry), strict=True):
+                                        print(f"  {metric}: median {median(series) / count:.3f}, "
+                                              f"range {min(series) / count:.3f} to {max(series) / count:.3f} us/pair",
+                                              flush=True)
                                 if not math.isfinite(elapsed) or elapsed <= 0:
                                     raise RuntimeError(f"Invalid event time for {count} pairs: {elapsed}")
                                 per_pair = elapsed / count
