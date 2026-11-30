@@ -375,6 +375,7 @@ def main():
         parser.error("--batch requires --sweep-pairs")
     tileops_repo = os.environ.get("FGW_MHC_TILEOPS_REPO") if args.backend == "tilelang" else None
     padding_sweep = args.runner_ab_b2 == "padding_sweep"
+    compare_weights = padding_sweep and os.getenv("FGW_MHC_COMPARE_HOISTED_WEIGHTS") == "1"
     compare_stores = padding_sweep and os.getenv("FGW_MHC_COMPARE_VALID_ROW_STORES") == "1"
     if args.runner_ab_b2 and (
         not tileops_repo or not args.verify_b4_stream or args.batch != (4 if args.runner_ab_b2 in ("k512", "padding", "padding_sweep") else 2)
@@ -606,8 +607,8 @@ def main():
                 variants = {}
                 compare_simd = args.runner_ab_b2 == "simd"
                 compare_k512 = args.runner_ab_b2 == "k512"
-                compare_padding = (padding_sweep and not compare_stores) or args.runner_ab_b2 == "padding"
-                compare_kernel = compare_simd or compare_k512 or compare_padding or compare_stores
+                compare_padding = (padding_sweep and not (compare_stores or compare_weights)) or args.runner_ab_b2 == "padding"
+                compare_kernel = compare_simd or compare_k512 or compare_padding or compare_stores or compare_weights
                 compare_pre = args.runner_ab_b2 != "post"
                 if compare_simd:
                     flag = "TILEOPS_MHC_SIMD_PRE_REDUCE"
@@ -621,6 +622,9 @@ def main():
                 elif compare_stores:
                     flag = "TILEOPS_MHC_PRE_VALID_ROW_STORES"
                     names = ("baseline", "valid_row_stores")
+                elif compare_weights:
+                    flag = "TILEOPS_MHC_PRE_HOIST_WEIGHTS"
+                    names = ("baseline", "hoisted_weights")
                 else:
                     flag = f"TILEOPS_MHC_CPP_{args.runner_ab_b2.upper()}_RUNNER"
                     names = ("python", "native")
@@ -656,6 +660,8 @@ def main():
                                 raise RuntimeError(f"Unexpected padding policy in TileOPs {name} Pre")
                             if compare_stores and kernel._valid_row_stores != (enabled == "1"):
                                 raise RuntimeError(f"Unexpected workspace store policy in TileOPs {name} Pre")
+                            if compare_weights and kernel._hoist_weights != (enabled == "1"):
+                                raise RuntimeError(f"Unexpected weight loading policy in TileOPs {name} Pre")
                             if compare_kernel:
                                 (post_kernel,) = post.iter_kernels()
                                 if post_kernel._run_fused is None:
