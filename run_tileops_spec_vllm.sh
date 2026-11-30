@@ -104,7 +104,7 @@ for mode in "${modes[@]}"; do
         stage_args=(--split-stages)
     fi
     prefix="$label-$mode-card$card"
-    if [[ "$validate" == true ]]; then
+    if [[ "$validate" == true || "$requested_mode" == vllm-sweep-windows ]]; then
         prefix="$label-round$round"
         if [[ "$validate" == true ]]; then
             validation_csvs+=("$prefix-tilelang.csv" "$prefix-vllm.csv")
