@@ -12,6 +12,19 @@ case "${2:-all}" in
     tileops-dispatch-manifest) modes=(sweep); projection=cube_full; label="tileops-dispatch-$(date +%Y%m%d-%H%M%S)-$$" ;;
     tileops-dispatch-b4) modes=(sweep); projection=cube_full; label=tileops-spec-dispatch-b4 ;;
     sweep-b4) modes=(sweep); projection=cube_full; label=tileops-spec ;;
+    validate-eager-manifest)
+        repo="${FGW_MHC_TILEOPS_REPO:-../TileOPs-mhc-output-check}"
+        revision="$(git -C "$repo" rev-parse HEAD)"
+        printf 'TileOPs eager validation: %s at %s\n' "$repo" "$revision"
+        export FGW_MHC_TILEOPS_REPO="$repo"
+        export FGW_MHC_MANIFEST_LOCAL_ONLY=0
+        export FGW_MHC_MANIFEST_PROJECTION=cube_full
+        export TILEOPS_MHC_NATIVE_STORAGE_CHECK=1
+        export TILEOPS_MHC_POST_NATIVE_STORAGE_CHECK=1
+        export TILEOPS_MHC_NATIVE_OBSERVER=1
+        export TILEOPS_MHC_BOUND_EAGER=1
+        exec bash "${BASH_SOURCE[0]}" "$card" validate-manifest
+        ;;
     validate-manifest)
         modes=(1 2 3 4)
         projection="${FGW_MHC_MANIFEST_PROJECTION:-cube_full}"
@@ -33,7 +46,7 @@ case "${2:-all}" in
     tiling-large) modes=(tiling); label=tileops-spec ;;
     large-k512-post-double) modes=(large-k512-post-double); projection=cube_m_only_k512_batched; label=tileops-spec ;;
     profile-n4096-post-double) modes=(large-k512-post-double-profile); projection=cube_m_only_k512_batched; label=tileops-spec ;;
-    *) echo "Usage: $0 [card] [all|tuned-pair|profile-b4|sweep-b4|tileops-dispatch-b4|tileops-dispatch-manifest|compare-b4|direct-b4|allocate-b4|allocator-ab-b4|validate-b4|validate-manifest|large-pair|large-stages|large-k512-pair|large-k512-stages|large-k512-deferred-pair|large-k512-s2|large-k512-batched|profile-n4096|tiling-large|large-k512-post-double|profile-n4096-post-double]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [card] [all|tuned-pair|profile-b4|sweep-b4|tileops-dispatch-b4|tileops-dispatch-manifest|compare-b4|direct-b4|allocate-b4|allocator-ab-b4|validate-b4|validate-manifest|validate-eager-manifest|large-pair|large-stages|large-k512-pair|large-k512-stages|large-k512-deferred-pair|large-k512-s2|large-k512-batched|profile-n4096|tiling-large|large-k512-post-double|profile-n4096-post-double]" >&2; exit 2 ;;
 esac
 export ASCEND_RT_VISIBLE_DEVICES="$card"
 devices=(--device /dev/davinci_manager)
