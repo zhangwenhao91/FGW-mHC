@@ -9,11 +9,68 @@ import sys
 from importlib.util import find_spec
 from pathlib import Path
 from statistics import median
+from threading import get_native_id
+from time import perf_counter_ns
 
 from bench_mhc import CASES, time_us
 
 
 LARGE_TOKEN_CASES = ((256, 2560), (1024, 2560), (4096, 2560))
+
+
+def thread_snapshot():
+    snapshots = {}
+    for task in Path("/proc/self/task").iterdir():
+        try:
+            stat = (task / "stat").read_text()
+            name, fields = stat[stat.index("(") + 1:].rsplit(")", 1)
+            runtime, wait, slices = map(int, (task / "schedstat").read_text().split()[:3])
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        snapshots[int(task.name)] = (name, int(fields.split()[36]), runtime, wait, slices)
+    return snapshots
+
+
+def diagnose_vllm_scheduler(submit, torch, repeat, path):
+    caller = get_native_id()
+    schedstats = Path("/proc/sys/kernel/sched_schedstats")
+    wait_enabled = schedstats.read_text().strip() if schedstats.exists() else "unknown"
+    samples = []
+    for window in range(1, repeat + 1):
+        start = torch.npu.Event(enable_timing=True)
+        end = torch.npu.Event(enable_timing=True)
+        before = thread_snapshot()
+        begin = perf_counter_ns()
+        start.record()
+        result = submit()
+        end.record()
+        queued = perf_counter_ns()
+        end.synchronize()
+        finished = perf_counter_ns()
+        after = thread_snapshot()
+        samples.append((window, start.elapsed_time(end) * 1000, (queued - begin) / 1000,
+                        (finished - begin) / 1000, before, after))
+        del result
+
+    with path.open("w", newline="", encoding="utf-8") as output:
+        writer = csv.writer(output)
+        writer.writerow(("window", "pairs", "event_us", "enqueue_us", "wall_us", "tid", "thread",
+                         "caller", "cpu_before", "cpu_after", "cpu_run_us", "cpu_wait_us",
+                         "cpu_slices", "schedstats_enabled"))
+        for window, event, enqueue, wall, before, after in samples:
+            for tid in sorted(before.keys() & after.keys()):
+                name, cpu, runtime, wait, slices = before[tid]
+                _, next_cpu, next_runtime, next_wait, next_slices = after[tid]
+                if tid != caller and (runtime, wait, slices) == (next_runtime, next_wait, next_slices):
+                    continue
+                writer.writerow((window, 32, f"{event:.3f}", f"{enqueue:.3f}", f"{wall:.3f}",
+                                 tid, name, int(tid == caller), cpu, next_cpu,
+                                 f"{(next_runtime - runtime) / 1000:.3f}",
+                                 f"{(next_wait - wait) / 1000:.3f}", next_slices - slices, wait_enabled))
+    rates = [event / 32 for _, event, *_ in samples]
+    print(f"vLLM scheduler diagnostic: {len(rates)} windows, median {median(rates):.3f}, "
+          f"range {min(rates):.3f} to {max(rates):.3f} us/pair; schedstats={wait_enabled}; CSV {path}",
+          flush=True)
 
 
 def merge_results(tilelang_path, vllm_path, output_path, cases=CASES):
@@ -595,6 +652,11 @@ def main():
                                 name = label if len(candidates) > 1 else args.backend
                                 print(f"{name} B={batch} H={hidden} {count} pairs/event {order_label}: "
                                       f"{per_pair:.3f} us/pair", flush=True)
+                if (
+                    args.backend == "vllm" and (batch, hidden) == (4, 2560) and sizes == (32,)
+                    and os.getenv("FGW_MHC_VLLM_SCHEDULER") == "1"
+                ):
+                    diagnose_vllm_scheduler(submit, torch, args.repeat, args.output.with_suffix(".scheduler.csv"))
                 if (
                     args.backend == "vllm" and (batch, hidden) == (4, 2560) and 32 in sizes
                     and os.getenv("FGW_MHC_VLLM_TIMELINE") == "1"

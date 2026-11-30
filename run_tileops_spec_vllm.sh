@@ -11,6 +11,7 @@ case "${2:-all}" in
     profile-b4) modes=(profile); projection=cube_full; label=tileops-spec ;;
     tileops-dispatch-manifest) modes=(sweep); projection=cube_full; label="tileops-dispatch-$(date +%Y%m%d-%H%M%S)-$$" ;;
     tileops-dispatch-b4) modes=(sweep); projection=cube_full; label=tileops-spec-dispatch-b4 ;;
+    vllm-scheduler-b4) modes=(sweep); projection=cube_full; label="vllm-scheduler-$(date +%Y%m%d-%H%M%S)-$$" ;;
     sweep-b4) modes=(sweep); projection=cube_full; label=tileops-spec ;;
     validate-eager-manifest|validate-allocator-manifest)
         repo="${FGW_MHC_TILEOPS_REPO:-../TileOPs-mhc-output-check}"
@@ -56,7 +57,7 @@ case "${2:-all}" in
     tiling-large) modes=(tiling); label=tileops-spec ;;
     large-k512-post-double) modes=(large-k512-post-double); projection=cube_m_only_k512_batched; label=tileops-spec ;;
     profile-n4096-post-double) modes=(large-k512-post-double-profile); projection=cube_m_only_k512_batched; label=tileops-spec ;;
-    *) echo "Usage: $0 [card] [all|tuned-pair|profile-b4|sweep-b4|tileops-dispatch-b4|tileops-dispatch-manifest|compare-b4|direct-b4|allocate-b4|allocator-ab-b4|validate-b4|validate-manifest|validate-eager-manifest|validate-allocator-manifest|large-pair|large-stages|large-k512-pair|large-k512-stages|large-k512-deferred-pair|large-k512-s2|large-k512-batched|profile-n4096|tiling-large|large-k512-post-double|profile-n4096-post-double]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [card] [all|tuned-pair|profile-b4|sweep-b4|vllm-scheduler-b4|tileops-dispatch-b4|tileops-dispatch-manifest|compare-b4|direct-b4|allocate-b4|allocator-ab-b4|validate-b4|validate-manifest|validate-eager-manifest|validate-allocator-manifest|large-pair|large-stages|large-k512-pair|large-k512-stages|large-k512-deferred-pair|large-k512-s2|large-k512-batched|profile-n4096|tiling-large|large-k512-post-double|profile-n4096-post-double]" >&2; exit 2 ;;
 esac
 export ASCEND_RT_VISIBLE_DEVICES="$card"
 devices=(--device /dev/davinci_manager)
@@ -95,6 +96,10 @@ for mode in "${modes[@]}"; do
         if [[ "$requested_mode" != validate-manifest && "$requested_mode" != tileops-dispatch-manifest ]]; then
             common+=(--batch 4)
         fi
+    fi
+    if [[ "$requested_mode" == vllm-scheduler-b4 ]]; then
+        export FGW_MHC_VLLM_SCHEDULER=1
+        common=(--tileops-spec --device npu:0 --batch 4 --sweep-pairs 32)
     fi
     merge_args=()
     baseline="$prefix-vllm.csv"
@@ -159,7 +164,7 @@ for mode in "${modes[@]}"; do
     if [[ "$validate" == true ]] && [[ "$local_only" == false ]] && (( round % 2 == 0 )); then
         vllm_first=true
     fi
-    if [[ "$mode" != tiling && "$vllm_first" == false ]]; then
+    if [[ "$mode" != tiling && "$vllm_first" == false && "$requested_mode" != vllm-scheduler-b4 ]]; then
         run_tilelang
     fi
     if [[ "$mode" != large-m-only && "$local_only" == false ]]; then
@@ -173,7 +178,7 @@ for mode in "${modes[@]}"; do
         run_vllm() {
             docker run --rm --pull=never --shm-size=1g "${devices[@]}" \
                 "${cann_env[@]}" -e ASCEND_RT_VISIBLE_DEVICES -e FGW_MHC_VLLM_TIMING_DIAGNOSTICS \
-                -e FGW_MHC_VLLM_TIMELINE \
+                -e FGW_MHC_VLLM_TIMELINE -e FGW_MHC_VLLM_SCHEDULER \
                 -v /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro \
                 -v /usr/local/dcmi:/usr/local/dcmi:ro \
                 -v "$(command -v npu-smi):/usr/local/bin/npu-smi:ro" \
@@ -197,6 +202,9 @@ for mode in "${modes[@]}"; do
             continue
         fi
         run_vllm
+    fi
+    if [[ "$requested_mode" == vllm-scheduler-b4 ]]; then
+        continue
     fi
     if [[ "$vllm_first" == true ]]; then
         run_tilelang
