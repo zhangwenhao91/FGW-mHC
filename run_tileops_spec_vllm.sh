@@ -9,6 +9,7 @@ case "${2:-all}" in
     all) modes=(stages pair); projection=cube_full; label=tileops-spec ;;
     tuned-pair) modes=(pair); projection=tileops_tuned; label=tileops-spec-tuned ;;
     profile-b4) modes=(profile); projection=cube_full; label=tileops-spec ;;
+    tileops-dispatch-manifest) modes=(sweep); projection=cube_full; label="tileops-dispatch-$(date +%Y%m%d-%H%M%S)-$$" ;;
     tileops-dispatch-b4) modes=(sweep); projection=cube_full; label=tileops-spec-dispatch-b4 ;;
     sweep-b4) modes=(sweep); projection=cube_full; label=tileops-spec ;;
     validate-manifest)
@@ -32,7 +33,7 @@ case "${2:-all}" in
     tiling-large) modes=(tiling); label=tileops-spec ;;
     large-k512-post-double) modes=(large-k512-post-double); projection=cube_m_only_k512_batched; label=tileops-spec ;;
     profile-n4096-post-double) modes=(large-k512-post-double-profile); projection=cube_m_only_k512_batched; label=tileops-spec ;;
-    *) echo "Usage: $0 [card] [all|tuned-pair|profile-b4|sweep-b4|tileops-dispatch-b4|compare-b4|direct-b4|allocate-b4|allocator-ab-b4|validate-b4|validate-manifest|large-pair|large-stages|large-k512-pair|large-k512-stages|large-k512-deferred-pair|large-k512-s2|large-k512-batched|profile-n4096|tiling-large|large-k512-post-double|profile-n4096-post-double]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [card] [all|tuned-pair|profile-b4|sweep-b4|tileops-dispatch-b4|tileops-dispatch-manifest|compare-b4|direct-b4|allocate-b4|allocator-ab-b4|validate-b4|validate-manifest|large-pair|large-stages|large-k512-pair|large-k512-stages|large-k512-deferred-pair|large-k512-s2|large-k512-batched|profile-n4096|tiling-large|large-k512-post-double|profile-n4096-post-double]" >&2; exit 2 ;;
 esac
 export ASCEND_RT_VISIBLE_DEVICES="$card"
 devices=(--device /dev/davinci_manager)
@@ -68,7 +69,7 @@ for mode in "${modes[@]}"; do
     common=(--tileops-spec --device npu:0 "${stage_args[@]}")
     if [[ "$mode" == sweep ]]; then
         common+=(--sweep-pairs 1 8 32)
-        if [[ "$requested_mode" != validate-manifest ]]; then
+        if [[ "$requested_mode" != validate-manifest && "$requested_mode" != tileops-dispatch-manifest ]]; then
             common+=(--batch 4)
         fi
     fi
@@ -86,6 +87,9 @@ for mode in "${modes[@]}"; do
         fi
     fi
     tilelang_args=()
+    if [[ "$requested_mode" == tileops-dispatch-manifest ]]; then
+        tilelang_args+=(--verify-mhc-stream --compare-tileops-dispatch --tileops-host-profile "$prefix-host")
+    fi
     if [[ "${2:-all}" == tileops-dispatch-b4 ]]; then
         tilelang_args+=(--verify-b4-stream --compare-tileops-dispatch)
     fi
@@ -186,6 +190,30 @@ for mode in "${modes[@]}"; do
             continue
         fi
         cat "$prefix-tilelang.csv" "$prefix-vllm.csv"
+        if [[ "$requested_mode" == tileops-dispatch-manifest ]]; then
+            python - "$prefix-tilelang.csv" "$prefix-vllm.csv" <<'PY'
+import csv
+import sys
+from statistics import mean
+
+def load(path):
+    with open(path, newline="") as source:
+        return {(r["batch"], r["hidden"], int(r["pairs_per_event"]), r["projection"], r["order"]):
+                float(r["pair_us"]) for r in csv.DictReader(source)}
+
+fgw, vllm = map(load, sys.argv[1:])
+for b, h, count in sorted({key[:3] for key in fgw}):
+    def latency(rows, name):
+        return mean(rows[b, h, count, name, order] for order in ("forward", "reverse"))
+
+    public = latency(fgw, "tileops_public")
+    kernel = latency(fgw, "tileops_kernel")
+    baseline = latency(vllm, "")
+    print(f"B={b} H={h}, {count} pairs/event: public {public:.3f} us, "
+          f"kernel {kernel:.3f} us, gap {public - kernel:.3f} us, "
+          f"vLLM {baseline:.3f} us, public speedup {baseline / public:.3f}x")
+PY
+        fi
         if [[ "${2:-all}" == allocator-ab-b4 ]]; then
             python - "$prefix-tilelang.csv" "$prefix-vllm.csv" <<'PY'
 import csv

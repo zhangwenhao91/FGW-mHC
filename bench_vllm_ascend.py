@@ -182,6 +182,8 @@ def main():
                         help="Limit the event batch-size sweep to one workload")
     parser.add_argument("--compare-fresh-b4", action="store_true",
                         help="Interleave the regular and fresh-output B4 TileLang paths in the sweep")
+    parser.add_argument("--tileops-host-profile", type=Path,
+                        help="Write per-stage CPU profiles after the dispatch latency sweep")
     parser.add_argument("--compare-tileops-dispatch", action="store_true",
                         help="Compare TileOPs public calls with its already-selected kernels")
     parser.add_argument("--verify-b4-stream", "--verify-mhc-stream", dest="verify_b4_stream", action="store_true",
@@ -262,6 +264,8 @@ def main():
     if args.batch is not None and args.sweep_pairs is None:
         parser.error("--batch requires --sweep-pairs")
     tileops_repo = os.environ.get("FGW_MHC_TILEOPS_REPO") if args.backend == "tilelang" else None
+    if args.tileops_host_profile and not args.compare_tileops_dispatch:
+        parser.error("--tileops-host-profile requires --compare-tileops-dispatch")
     if args.compare_tileops_dispatch and not tileops_repo:
         parser.error("--compare-tileops-dispatch requires FGW_MHC_TILEOPS_REPO")
     if tileops_repo and (not args.verify_b4_stream or args.compare_fresh_b4 or args.allocator_ab_b4):
@@ -583,6 +587,27 @@ def main():
                                       f"{per_pair:.3f} us/pair", flush=True)
                 if args.allocator_ab_b4:
                     fgw_mhc._USE_CPP_PRE_ALLOCATOR = original_allocator
+                if args.tileops_host_profile:
+                    import cProfile
+                    import pstats
+
+                    residual, _, weights = tileops_pre(phi, x, bias)
+                    args.tileops_host_profile.mkdir(parents=True, exist_ok=True)
+                    for stage, op, inputs in (
+                        ("pre", tileops_pre, (phi, x, bias)),
+                        ("post", tileops_post, (layer_out, weights, residual)),
+                    ):
+                        op(*inputs)
+                        torch.npu.synchronize()
+                        profiler = cProfile.Profile()
+                        with profiler:
+                            for _ in range(args.repeat):
+                                op(*inputs)
+                        torch.npu.synchronize()
+                        report = args.tileops_host_profile / f"b{batch}-h{hidden}-{stage}.txt"
+                        with report.open("w", encoding="utf-8") as target:
+                            pstats.Stats(profiler, stream=target).sort_stats("cumulative").print_stats()
+                        print(f"Host profile: {report}", flush=True)
                 continue
 
             if args.profile_dir:
