@@ -52,7 +52,7 @@ case "${2:-all}" in
         exec python bench_vllm_ascend.py --backend tilelang --projection cube_full --device npu:0 \
             --tileops-spec --batch "$batch" --sweep-pairs 1 --verify-mhc-stream "--$requested_mode" --output "$output"
         ;;
-    validate-native-manifest|validate-padding-b4)
+    validate-native-manifest|validate-padding-b4|validate-valid-row-stores-b4)
         repo="${FGW_MHC_TILEOPS_REPO:-../TileOPs-mhc-output-check}"
         for feature in TILEOPS_MHC_CPP_PRE_RUNNER TILEOPS_MHC_CPP_POST_RUNNER TILEOPS_MHC_NATIVE_RESULT_CHECK; do
             if ! git -C "$repo" grep -q "$feature" HEAD -- src/tileops; then
@@ -61,10 +61,15 @@ case "${2:-all}" in
             fi
         done
         export TILEOPS_MHC_CPP_PRE_RUNNER=1 TILEOPS_MHC_CPP_POST_RUNNER=1 TILEOPS_MHC_NATIVE_RESULT_CHECK=1
-        if [[ "$requested_mode" == validate-padding-b4 ]]; then
+        if [[ "$requested_mode" != validate-native-manifest ]]; then
             export FGW_MHC_COMPARE_PADDING_B4=1
+            if [[ "$requested_mode" == validate-valid-row-stores-b4 ]]; then
+                export FGW_MHC_COMPARE_VALID_ROW_STORES=1 TILEOPS_MHC_PRE_SKIP_PADDING=0
+            else
+                export FGW_MHC_COMPARE_VALID_ROW_STORES=0 TILEOPS_MHC_PRE_VALID_ROW_STORES=0
+            fi
             export TILEOPS_MHC_PRE_K512=0 TILEOPS_MHC_SIMD_PRE_REDUCE=0
-            export FGW_MHC_TIMING_PREFIX="${FGW_MHC_TIMING_PREFIX:-tileops-padding-card$card-$(date +%Y%m%d-%H%M%S)-$$}"
+            export FGW_MHC_TIMING_PREFIX="${FGW_MHC_TIMING_PREFIX:-tileops-${requested_mode#validate-}-card$card-$(date +%Y%m%d-%H%M%S)-$$}"
         else
             export FGW_MHC_VLLM_SWEEP_WINDOWS=1
         fi
@@ -132,7 +137,7 @@ case "${2:-all}" in
     tiling-large) modes=(tiling); label=tileops-spec ;;
     large-k512-post-double) modes=(large-k512-post-double); projection=cube_m_only_k512_batched; label=tileops-spec ;;
     profile-n4096-post-double) modes=(large-k512-post-double-profile); projection=cube_m_only_k512_batched; label=tileops-spec ;;
-    *) echo "Usage: $0 [card] [all|tuned-pair|profile-b4|sweep-b4|vllm-scheduler-b4|vllm-sweep-windows|tileops-dispatch-b4|tileops-dispatch-manifest|compare-b4|direct-b4|allocate-b4|allocator-ab-b4|validate-b4|validate-manifest|validate-eager-manifest|validate-allocator-manifest|validate-result-check-ab|validate-native-manifest|validate-padding-b4|post-runner-ab-b2|pre-runner-ab-b2|simd-pre-ab-b2|k512-pre-ab-b4|padding-pre-ab-b4|large-pair|large-stages|large-k512-pair|large-k512-stages|large-k512-deferred-pair|large-k512-s2|large-k512-batched|profile-n4096|tiling-large|large-k512-post-double|profile-n4096-post-double] [rounds for vllm-sweep-windows]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [card] [all|tuned-pair|profile-b4|sweep-b4|vllm-scheduler-b4|vllm-sweep-windows|tileops-dispatch-b4|tileops-dispatch-manifest|compare-b4|direct-b4|allocate-b4|allocator-ab-b4|validate-b4|validate-manifest|validate-eager-manifest|validate-allocator-manifest|validate-result-check-ab|validate-native-manifest|validate-padding-b4|validate-valid-row-stores-b4|post-runner-ab-b2|pre-runner-ab-b2|simd-pre-ab-b2|k512-pre-ab-b4|padding-pre-ab-b4|large-pair|large-stages|large-k512-pair|large-k512-stages|large-k512-deferred-pair|large-k512-s2|large-k512-batched|profile-n4096|tiling-large|large-k512-post-double|profile-n4096-post-double] [rounds for vllm-sweep-windows]" >&2; exit 2 ;;
 esac
 export ASCEND_RT_VISIBLE_DEVICES="$card"
 devices=(--device /dev/davinci_manager)
@@ -405,14 +410,15 @@ def latencies(path, *, variants=False):
     return groups
 
 compare_padding = os.getenv("FGW_MHC_COMPARE_PADDING_B4") == "1"
+variant = "valid_row_stores" if os.getenv("FGW_MHC_COMPARE_VALID_ROW_STORES") == "1" else "skip_padding"
 orders = ("forward", "reverse")
 ratios = {}
 paths = iter(sys.argv[1:])
 for round_id, (fgw_path, vllm_path) in enumerate(zip(paths, paths, strict=True), start=1):
     candidates = latencies(fgw_path, variants=compare_padding)
     (vllm,) = latencies(vllm_path).values()
-    if compare_padding and candidates.keys() != {"baseline", "skip_padding"}:
-        raise ValueError(f"Round {round_id} is missing a padding variant")
+    if compare_padding and candidates.keys() != {"baseline", variant}:
+        raise ValueError(f"Round {round_id} is missing a B4 variant")
     for projection, fgw in candidates.items():
         if not fgw or fgw.keys() != vllm.keys():
             raise ValueError(f"Round {round_id} has mismatched B/H cases or event sizes")

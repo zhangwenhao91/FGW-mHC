@@ -375,6 +375,7 @@ def main():
         parser.error("--batch requires --sweep-pairs")
     tileops_repo = os.environ.get("FGW_MHC_TILEOPS_REPO") if args.backend == "tilelang" else None
     padding_sweep = args.runner_ab_b2 == "padding_sweep"
+    compare_stores = padding_sweep and os.getenv("FGW_MHC_COMPARE_VALID_ROW_STORES") == "1"
     if args.runner_ab_b2 and (
         not tileops_repo or not args.verify_b4_stream or args.batch != (4 if args.runner_ab_b2 in ("k512", "padding", "padding_sweep") else 2)
         or args.sweep_pairs != ([1, 8, 32] if padding_sweep else [1])
@@ -605,8 +606,8 @@ def main():
                 variants = {}
                 compare_simd = args.runner_ab_b2 == "simd"
                 compare_k512 = args.runner_ab_b2 == "k512"
-                compare_padding = padding_sweep or args.runner_ab_b2 == "padding"
-                compare_kernel = compare_simd or compare_k512 or compare_padding
+                compare_padding = (padding_sweep and not compare_stores) or args.runner_ab_b2 == "padding"
+                compare_kernel = compare_simd or compare_k512 or compare_padding or compare_stores
                 compare_pre = args.runner_ab_b2 != "post"
                 if compare_simd:
                     flag = "TILEOPS_MHC_SIMD_PRE_REDUCE"
@@ -617,6 +618,9 @@ def main():
                 elif compare_padding:
                     flag = "TILEOPS_MHC_PRE_SKIP_PADDING"
                     names = ("baseline", "skip_padding")
+                elif compare_stores:
+                    flag = "TILEOPS_MHC_PRE_VALID_ROW_STORES"
+                    names = ("baseline", "valid_row_stores")
                 else:
                     flag = f"TILEOPS_MHC_CPP_{args.runner_ab_b2.upper()}_RUNNER"
                     names = ("python", "native")
@@ -650,6 +654,8 @@ def main():
                                 raise RuntimeError(f"Unexpected projection split width in TileOPs {name} Pre")
                             if compare_padding and kernel._skip_padding != (enabled == "1"):
                                 raise RuntimeError(f"Unexpected padding policy in TileOPs {name} Pre")
+                            if compare_stores and kernel._valid_row_stores != (enabled == "1"):
+                                raise RuntimeError(f"Unexpected workspace store policy in TileOPs {name} Pre")
                             if compare_kernel:
                                 (post_kernel,) = post.iter_kernels()
                                 if post_kernel._run_fused is None:
@@ -666,7 +672,10 @@ def main():
                     else:
                         os.environ[flag] = saved
                 del first, second, residual, layer_in, weights, other_pre_outputs
-                if not padding_sweep:
+                if padding_sweep:
+                    print(f"B={batch} H={hidden} {', '.join(variants)} passed non-default stream and fresh outputs",
+                          flush=True)
+                else:
                     measure_runner_ab(torch, variants, (phi, x, bias), layer_out,
                                       args.repeat, args.warmup, writer, batch, hidden)
                     continue
