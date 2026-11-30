@@ -74,7 +74,7 @@ def diagnose_vllm_scheduler(submit, torch, repeat, path):
 
 
 def measure_runner_ab(torch, variants, pre_inputs, layer_out, repeat, warmup, writer):
-    reference_pre, _ = variants["python"]
+    reference_pre, _ = next(iter(variants.values()))
     residual, _, weights = reference_pre(*pre_inputs)
     for pre, post in variants.values():
         for _ in range(warmup):
@@ -311,6 +311,8 @@ def main():
                         help="Alternate two TileOPs public Post paths in one B2 process")
     parser.add_argument("--pre-runner-ab-b2", dest="runner_ab_b2", action="store_const", const="pre",
                         help="Alternate two TileOPs public Pre paths in one B2 process")
+    parser.add_argument("--simd-pre-ab-b2", dest="runner_ab_b2", action="store_const", const="simd",
+                        help="Compare SIMT and SIMD TileOPs Pre reduction in one B2 process")
     args = parser.parse_args()
     if args.tiling_only and (args.backend != "vllm" or args.merge or args.profile_dir
                              or args.split_stages or args.sweep_pairs):
@@ -370,7 +372,7 @@ def main():
         not tileops_repo or not args.verify_b4_stream or args.batch != 2 or args.sweep_pairs != [1]
         or not args.tileops_spec
     ):
-        parser.error(f"--{args.runner_ab_b2}-runner-ab-b2 requires TileOPs, --verify-mhc-stream, --tileops-spec "
+        parser.error("B2 A/B requires TileOPs, --verify-mhc-stream, --tileops-spec "
                      "and --batch 2 --sweep-pairs 1")
     if args.tileops_host_profile and not args.compare_tileops_dispatch:
         parser.error("--tileops-host-profile requires --compare-tileops-dispatch")
@@ -437,7 +439,7 @@ def main():
         if args.profile_dir or args.tiling_only:
             pass
         elif args.runner_ab_b2:
-            writer.writerow(("stage", "sample", "position", f"{args.runner_ab_b2}_runner", "event_us",
+            writer.writerow(("stage", "sample", "position", "variant" if args.runner_ab_b2 == "simd" else f"{args.runner_ab_b2}_runner", "event_us",
                              "host_enqueue_us", "host_wall_us", "caller_enqueue_cpu_us", "caller_wall_cpu_us"))
         elif args.sweep_pairs:
             writer.writerow(("backend", "batch", "hidden", "sinkhorn_iters", "projection",
@@ -593,14 +595,20 @@ def main():
 
             if args.runner_ab_b2:
                 variants = {}
-                compare_pre = args.runner_ab_b2 == "pre"
-                flag = f"TILEOPS_MHC_CPP_{args.runner_ab_b2.upper()}_RUNNER"
+                compare_simd = args.runner_ab_b2 == "simd"
+                compare_pre = args.runner_ab_b2 != "post"
+                if compare_simd:
+                    flag = "TILEOPS_MHC_SIMD_PRE_REDUCE"
+                    names = ("simt", "simd")
+                else:
+                    flag = f"TILEOPS_MHC_CPP_{args.runner_ab_b2.upper()}_RUNNER"
+                    names = ("python", "native")
                 saved = os.environ.get(flag)
                 stream = torch.npu.Stream(device=device)
                 stream.wait_stream(torch.npu.current_stream(device))
                 try:
                     with torch.npu.stream(stream):
-                        for enabled, name in (("0", "python"), ("1", "native")):
+                        for enabled, name in zip(("0", "1"), names, strict=True):
                             os.environ[flag] = enabled
                             pre = MHCPreFwdOp(1.0, 1.0, 1.0, args.sinkhorn_iters, eps) if compare_pre else tileops_pre
                             post = tileops_post if compare_pre else MHCPostFwdOp()
@@ -615,8 +623,16 @@ def main():
                             torch.testing.assert_close(other_pre_outputs, (residual_ref, layer_ref, post_ref),
                                                        atol=0.01, rtol=0.01)
                             (kernel,) = (pre if compare_pre else post).iter_kernels()
-                            if kernel._fused is None or (kernel._run_fused is not None) != (enabled == "1"):
+                            active_runner = kernel._run_fused is not None
+                            expected_runner = compare_simd or enabled == "1"
+                            if kernel._fused is None or active_runner != expected_runner:
                                 raise RuntimeError(f"Unexpected TileOPs {args.runner_ab_b2} route for {name}")
+                            if compare_simd and kernel._simd_reduce != (enabled == "1"):
+                                raise RuntimeError(f"Unexpected reduction in TileOPs {name} Pre")
+                            if compare_simd:
+                                (post_kernel,) = post.iter_kernels()
+                                if post_kernel._run_fused is None:
+                                    raise RuntimeError("SIMD Pre A/B requires the native Post runner")
                             if first.data_ptr() == second.data_ptr():
                                 raise RuntimeError(f"{name} Post reused a live output")
                             if any(a.data_ptr() == b.data_ptr() for a, b in
