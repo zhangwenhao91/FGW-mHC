@@ -656,7 +656,15 @@ def main():
                     fused = [getattr(k, "_fused", None) is not None for k in kernels]
                     if (source / "tileops/_kernels/ascend/sequence_modeling/_mhc_fused.py").is_file() and not all(fused):
                         raise RuntimeError("TileOPs candidate did not select both fused kernels")
-                    print(f"TileOPs public entries from {source}, fused={fused}", flush=True)
+                    native = [getattr(kernel, "_run_fused", None) is not None for kernel in kernels]
+                    for stage, enabled, active in zip(
+                        ("PRE", "POST"),
+                        (os.getenv("TILEOPS_MHC_CPP_PRE_RUNNER"), os.getenv("TILEOPS_MHC_CPP_POST_RUNNER")),
+                        native, strict=True,
+                    ):
+                        if enabled == "1" and not active:
+                            raise RuntimeError(f"TileOPs candidate did not select the native {stage} runner")
+                    print(f"TileOPs public entries from {source}, fused={fused}, native runners={native}", flush=True)
                 stream.synchronize()
                 for outputs in ((*first, first_out), (*second, second_out)):
                     torch.testing.assert_close(outputs, (*expected_pre, expected[2]), atol=0.01, rtol=0.01)

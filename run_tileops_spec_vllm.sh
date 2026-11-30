@@ -41,6 +41,20 @@ case "${2:-all}" in
         exec python bench_vllm_ascend.py --backend tilelang --projection cube_full --device npu:0 \
             --tileops-spec --batch 2 --sweep-pairs 1 --verify-mhc-stream "--$requested_mode" --output "$output"
         ;;
+    validate-native-manifest)
+        repo="${FGW_MHC_TILEOPS_REPO:-../TileOPs-mhc-output-check}"
+        for feature in TILEOPS_MHC_CPP_PRE_RUNNER TILEOPS_MHC_CPP_POST_RUNNER TILEOPS_MHC_NATIVE_RESULT_CHECK; do
+            if ! git -C "$repo" grep -q "$feature" HEAD -- src/tileops; then
+                printf 'TileOPs checkout lacks %s: %s\n' "$feature" "$repo" >&2
+                exit 2
+            fi
+        done
+        export TILEOPS_MHC_CPP_PRE_RUNNER=1 TILEOPS_MHC_CPP_POST_RUNNER=1 TILEOPS_MHC_NATIVE_RESULT_CHECK=1
+        export FGW_MHC_VLLM_SWEEP_WINDOWS=1
+        export FGW_MHC_TIMING_PREFIX="${FGW_MHC_TIMING_PREFIX:-tileops-native-card$card-$(date +%Y%m%d-%H%M%S)-$$}"
+        printf 'TileOPs native validation with Pre runner, Post runner and result checker enabled\n'
+        exec bash "${BASH_SOURCE[0]}" "$card" validate-eager-manifest
+        ;;
     validate-result-check-ab)
         repo="${FGW_MHC_TILEOPS_REPO:-../TileOPs-mhc-output-check}"
         if ! git -C "$repo" grep -q TILEOPS_MHC_NATIVE_RESULT_CHECK HEAD -- \
@@ -101,7 +115,7 @@ case "${2:-all}" in
     tiling-large) modes=(tiling); label=tileops-spec ;;
     large-k512-post-double) modes=(large-k512-post-double); projection=cube_m_only_k512_batched; label=tileops-spec ;;
     profile-n4096-post-double) modes=(large-k512-post-double-profile); projection=cube_m_only_k512_batched; label=tileops-spec ;;
-    *) echo "Usage: $0 [card] [all|tuned-pair|profile-b4|sweep-b4|vllm-scheduler-b4|vllm-sweep-windows|tileops-dispatch-b4|tileops-dispatch-manifest|compare-b4|direct-b4|allocate-b4|allocator-ab-b4|validate-b4|validate-manifest|validate-eager-manifest|validate-allocator-manifest|validate-result-check-ab|post-runner-ab-b2|pre-runner-ab-b2|large-pair|large-stages|large-k512-pair|large-k512-stages|large-k512-deferred-pair|large-k512-s2|large-k512-batched|profile-n4096|tiling-large|large-k512-post-double|profile-n4096-post-double] [rounds for vllm-sweep-windows]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [card] [all|tuned-pair|profile-b4|sweep-b4|vllm-scheduler-b4|vllm-sweep-windows|tileops-dispatch-b4|tileops-dispatch-manifest|compare-b4|direct-b4|allocate-b4|allocator-ab-b4|validate-b4|validate-manifest|validate-eager-manifest|validate-allocator-manifest|validate-result-check-ab|validate-native-manifest|post-runner-ab-b2|pre-runner-ab-b2|large-pair|large-stages|large-k512-pair|large-k512-stages|large-k512-deferred-pair|large-k512-s2|large-k512-batched|profile-n4096|tiling-large|large-k512-post-double|profile-n4096-post-double] [rounds for vllm-sweep-windows]" >&2; exit 2 ;;
 esac
 export ASCEND_RT_VISIBLE_DEVICES="$card"
 devices=(--device /dev/davinci_manager)
