@@ -606,8 +606,16 @@ def main():
                         torch.npu.synchronize()
                         report = args.tileops_host_profile / f"b{batch}-h{hidden}-{stage}.txt"
                         with report.open("w", encoding="utf-8") as target:
-                            pstats.Stats(profiler, stream=target).sort_stats("cumulative").print_stats()
+                            stats = pstats.Stats(profiler, stream=target).sort_stats("cumulative")
+                            stats.print_stats()
                         print(f"Host profile: {report}", flush=True)
+                        print(f"Host self time per call for B={batch} H={hidden} {stage} "
+                              f"({args.repeat} calls, profiled)", flush=True)
+                        ranked = sorted(stats.stats.items(), key=lambda row: row[1][2], reverse=True)
+                        for (file, line, name), (_, count, self_time, cumulative, _) in ranked[:15]:
+                            scale = 1e6 / args.repeat
+                            print(f"  {self_time * scale:7.3f} us self  {cumulative * scale:7.3f} us cumulative  "
+                                  f"{count:5d} calls  {Path(file).name}:{line}({name})", flush=True)
                 continue
 
             if args.profile_dir:
