@@ -376,6 +376,11 @@ def main():
     torch.npu.set_device(device)
     rng = torch.Generator().manual_seed(42)
     output_context = nullcontext(sys.stdout) if args.profile_dir or args.tiling_only else args.output.open("w", encoding="utf-8", newline="")
+    collect_windows = (
+        args.backend == "vllm" and args.sweep_pairs
+        and os.getenv("FGW_MHC_VLLM_SWEEP_WINDOWS") == "1"
+    )
+    window_rows = []
     with output_context as output:
         writer = csv.writer(output)
         if args.profile_dir or args.tiling_only:
@@ -632,13 +637,23 @@ def main():
                                         result = op()
                                     return result
 
-                                telemetry = [] if count == 32 and os.getenv("FGW_MHC_VLLM_TIMING_DIAGNOSTICS") == "1" and args.backend == "vllm" else None
+                                summarize_timing = (
+                                    count == 32 and args.backend == "vllm"
+                                    and os.getenv("FGW_MHC_VLLM_TIMING_DIAGNOSTICS") == "1"
+                                )
+                                telemetry = [] if collect_windows or summarize_timing else None
                                 elapsed = time_us(op if count == 1 else submit, torch, args.warmup, args.repeat,
                                                   telemetry=telemetry)
-                                if telemetry:
+                                if collect_windows:
+                                    window_rows.extend(
+                                        (batch, hidden, count, order_label, index, *sample)
+                                        for index, sample in enumerate(telemetry, 1)
+                                    )
+                                if summarize_timing:
                                     print(f"vLLM timing B={batch} H={hidden} {order_label}, {len(telemetry)} windows",
                                           flush=True)
-                                    for metric, series in zip(("event", "host_enqueue", "host_wall"),
+                                    for metric, series in zip(("event", "host_enqueue", "host_wall",
+                                                               "caller_enqueue_cpu", "caller_wall_cpu"),
                                                               zip(*telemetry), strict=True):
                                         print(f"  {metric}: median {median(series) / count:.3f}, "
                                               f"range {min(series) / count:.3f} to {max(series) / count:.3f} us/pair",
@@ -773,6 +788,17 @@ def main():
             ))
             output.flush()
             print(f"B={batch} hidden={hidden}: TileLang {tilelang_us:.3f} us, vLLM {vllm_us:.3f} us, {speedup:.3f}x", flush=True)
+
+
+    if collect_windows:
+        path = args.output.with_suffix(".windows.csv")
+        with path.open("w", newline="", encoding="utf-8") as target:
+            writer = csv.writer(target)
+            writer.writerow(("batch", "hidden", "pairs_per_event", "order", "window",
+                             "event_us", "host_enqueue_us", "host_wall_us",
+                             "caller_enqueue_cpu_us", "caller_wall_cpu_us"))
+            writer.writerows(window_rows)
+        print(f"vLLM sweep windows: {len(window_rows)} samples in {path}", flush=True)
 
 
 if __name__ == "__main__":
