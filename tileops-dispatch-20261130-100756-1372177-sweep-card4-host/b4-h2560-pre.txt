@@ -1,0 +1,65 @@
+         17102 function calls in 0.006 seconds
+
+   Ordered by: cumulative time
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+      100    0.000    0.000    0.006    0.000 <MHCPreFwdOp boundary>:1(_call_boundary)
+      100    0.000    0.000    0.006    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/_signature_codegen.py:1648(call)
+      100    0.000    0.000    0.004    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/op_base.py:1004(_execute)
+      100    0.000    0.000    0.002    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/_signature_codegen.py:1283(__call__)
+      100    0.001    0.000    0.002    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/_signature_codegen.py:1355(_check)
+      100    0.000    0.000    0.002    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/sequence_modeling/mhc.py:63(forward)
+      100    0.000    0.000    0.001    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_kernels/kernel_base.py:639(__call__)
+      100    0.000    0.000    0.001    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_kernels/ascend/sequence_modeling/mhc_pre.py:191(forward)
+      100    0.000    0.000    0.001    0.000 <MHCPreFwdOp observer>:1(observe)
+      500    0.001    0.000    0.001    0.000 {method 'new_empty' of 'torch._C.TensorBase' objects}
+      600    0.000    0.000    0.001    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/_signature_codegen.py:1426(_extent)
+      300    0.000    0.000    0.000    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/_signature_codegen.py:1435(_overlaps)
+      100    0.000    0.000    0.000    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/_signature_codegen.py:1793(_check_no_alias)
+      300    0.000    0.000    0.000    0.000 {built-in method builtins.any}
+      100    0.000    0.000    0.000    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/_signature_codegen.py:1414(_traced)
+      100    0.000    0.000    0.000    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/_signature_codegen.py:1815(_eager_state_plain)
+     1500    0.000    0.000    0.000    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/_signature_codegen.py:1440(<genexpr>)
+      100    0.000    0.000    0.000    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/op_base.py:727(kernel_for)
+      100    0.000    0.000    0.000    0.000 {built-in method builtins.all}
+     1200    0.000    0.000    0.000    0.000 {method 'numel' of 'torch._C.TensorBase' objects}
+     1500    0.000    0.000    0.000    0.000 {method 'append' of 'list' objects}
+      100    0.000    0.000    0.000    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/_signature_codegen.py:1346(_fresh)
+      600    0.000    0.000    0.000    0.000 {method 'get' of 'dict' objects}
+     1300    0.000    0.000    0.000    0.000 {built-in method builtins.isinstance}
+      700    0.000    0.000    0.000    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/_signature_codegen.py:1421(<genexpr>)
+      600    0.000    0.000    0.000    0.000 {method 'untyped_storage' of 'torch._C.TensorBase' objects}
+      100    0.000    0.000    0.000    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/op_base.py:1096(_commit)
+      700    0.000    0.000    0.000    0.000 {built-in method builtins.getattr}
+      600    0.000    0.000    0.000    0.000 {method 'nbytes' of 'torch._C.StorageBase' objects}
+      100    0.000    0.000    0.000    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/op_base.py:814(_planned_request)
+      100    0.000    0.000    0.000    0.000 {method 'view_as' of 'torch._C.TensorBase' objects}
+      600    0.000    0.000    0.000    0.000 {method 'data_ptr' of 'torch._C.StorageBase' objects}
+      200    0.000    0.000    0.000    0.000 /root/miniconda3/envs/zwh/lib/python3.12/site-packages/torch/compiler/__init__.py:477(is_compiling)
+      300    0.000    0.000    0.000    0.000 {method 'stride' of 'torch._C.TensorBase' objects}
+      300    0.000    0.000    0.000    0.000 {method 'is_conj' of 'torch._C.TensorBase' objects}
+      300    0.000    0.000    0.000    0.000 {method 'is_neg' of 'torch._C.TensorBase' objects}
+      300    0.000    0.000    0.000    0.000 {method 'contiguous' of 'torch._C.TensorBase' objects}
+      300    0.000    0.000    0.000    0.000 {method 'data_ptr' of 'torch._C.TensorBase' objects}
+      400    0.000    0.000    0.000    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/_signature_codegen.py:1351(<genexpr>)
+      300    0.000    0.000    0.000    0.000 {method 'values' of 'dict' objects}
+      100    0.000    0.000    0.000    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/op_base.py:286(_open_calls)
+        1    0.000    0.000    0.000    0.000 /root/miniconda3/envs/zwh/lib/python3.12/cProfile.py:119(__exit__)
+      300    0.000    0.000    0.000    0.000 {built-in method builtins.len}
+        1    0.000    0.000    0.000    0.000 {method 'disable' of '_lsprof.Profiler' objects}
+      100    0.000    0.000    0.000    0.000 {built-in method torch._C._is_any_autocast_enabled}
+      100    0.000    0.000    0.000    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/op_base.py:240(__init__)
+      100    0.000    0.000    0.000    0.000 {built-in method torch._C._functorch.peek_interpreter_stack}
+      100    0.000    0.000    0.000    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/op_base.py:256(__init__)
+      100    0.000    0.000    0.000    0.000 {built-in method torch._C._len_torch_dispatch_stack}
+      100    0.000    0.000    0.000    0.000 {method 'pop' of 'list' objects}
+      200    0.000    0.000    0.000    0.000 /root/miniconda3/envs/zwh/lib/python3.12/site-packages/torch/_jit_internal.py:104(is_scripting)
+      100    0.000    0.000    0.000    0.000 {built-in method math.isqrt}
+      100    0.000    0.000    0.000    0.000 {built-in method torch._C._is_torch_function_mode_enabled}
+      100    0.000    0.000    0.000    0.000 {built-in method torch.is_grad_enabled}
+      100    0.000    0.000    0.000    0.000 {built-in method _thread.get_ident}
+      100    0.000    0.000    0.000    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/_signature_codegen.py:1396(<genexpr>)
+      100    0.000    0.000    0.000    0.000 {built-in method builtins.callable}
+      100    0.000    0.000    0.000    0.000 /home/z30086261/TileOPs-mhc-clean/src/tileops/_ops/_signature_codegen.py:1306(<genexpr>)
+
+
