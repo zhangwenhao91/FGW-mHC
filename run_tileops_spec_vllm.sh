@@ -52,7 +52,7 @@ case "${2:-all}" in
         exec python bench_vllm_ascend.py --backend tilelang --projection cube_full --device npu:0 \
             --tileops-spec --batch "$batch" --sweep-pairs 1 --verify-mhc-stream "--$requested_mode" --output "$output"
         ;;
-    validate-native-manifest)
+    validate-native-manifest|validate-padding-b4)
         repo="${FGW_MHC_TILEOPS_REPO:-../TileOPs-mhc-output-check}"
         for feature in TILEOPS_MHC_CPP_PRE_RUNNER TILEOPS_MHC_CPP_POST_RUNNER TILEOPS_MHC_NATIVE_RESULT_CHECK; do
             if ! git -C "$repo" grep -q "$feature" HEAD -- src/tileops; then
@@ -61,7 +61,13 @@ case "${2:-all}" in
             fi
         done
         export TILEOPS_MHC_CPP_PRE_RUNNER=1 TILEOPS_MHC_CPP_POST_RUNNER=1 TILEOPS_MHC_NATIVE_RESULT_CHECK=1
-        export FGW_MHC_VLLM_SWEEP_WINDOWS=1
+        if [[ "$requested_mode" == validate-padding-b4 ]]; then
+            export FGW_MHC_COMPARE_PADDING_B4=1
+            export TILEOPS_MHC_PRE_K512=0 TILEOPS_MHC_SIMD_PRE_REDUCE=0
+            export FGW_MHC_TIMING_PREFIX="${FGW_MHC_TIMING_PREFIX:-tileops-padding-card$card-$(date +%Y%m%d-%H%M%S)-$$}"
+        else
+            export FGW_MHC_VLLM_SWEEP_WINDOWS=1
+        fi
         export FGW_MHC_TIMING_PREFIX="${FGW_MHC_TIMING_PREFIX:-tileops-native-card$card-$(date +%Y%m%d-%H%M%S)-$$}"
         printf 'TileOPs native validation with Pre runner, Post runner and result checker enabled\n'
         exec bash "${BASH_SOURCE[0]}" "$card" validate-eager-manifest
@@ -126,7 +132,7 @@ case "${2:-all}" in
     tiling-large) modes=(tiling); label=tileops-spec ;;
     large-k512-post-double) modes=(large-k512-post-double); projection=cube_m_only_k512_batched; label=tileops-spec ;;
     profile-n4096-post-double) modes=(large-k512-post-double-profile); projection=cube_m_only_k512_batched; label=tileops-spec ;;
-    *) echo "Usage: $0 [card] [all|tuned-pair|profile-b4|sweep-b4|vllm-scheduler-b4|vllm-sweep-windows|tileops-dispatch-b4|tileops-dispatch-manifest|compare-b4|direct-b4|allocate-b4|allocator-ab-b4|validate-b4|validate-manifest|validate-eager-manifest|validate-allocator-manifest|validate-result-check-ab|validate-native-manifest|post-runner-ab-b2|pre-runner-ab-b2|simd-pre-ab-b2|k512-pre-ab-b4|padding-pre-ab-b4|large-pair|large-stages|large-k512-pair|large-k512-stages|large-k512-deferred-pair|large-k512-s2|large-k512-batched|profile-n4096|tiling-large|large-k512-post-double|profile-n4096-post-double] [rounds for vllm-sweep-windows]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [card] [all|tuned-pair|profile-b4|sweep-b4|vllm-scheduler-b4|vllm-sweep-windows|tileops-dispatch-b4|tileops-dispatch-manifest|compare-b4|direct-b4|allocate-b4|allocator-ab-b4|validate-b4|validate-manifest|validate-eager-manifest|validate-allocator-manifest|validate-result-check-ab|validate-native-manifest|validate-padding-b4|post-runner-ab-b2|pre-runner-ab-b2|simd-pre-ab-b2|k512-pre-ab-b4|padding-pre-ab-b4|large-pair|large-stages|large-k512-pair|large-k512-stages|large-k512-deferred-pair|large-k512-s2|large-k512-batched|profile-n4096|tiling-large|large-k512-post-double|profile-n4096-post-double] [rounds for vllm-sweep-windows]" >&2; exit 2 ;;
 esac
 export ASCEND_RT_VISIBLE_DEVICES="$card"
 devices=(--device /dev/davinci_manager)
@@ -168,7 +174,7 @@ for mode in "${modes[@]}"; do
     common=(--tileops-spec --device npu:0 "${stage_args[@]}")
     if [[ "$mode" == sweep ]]; then
         common+=(--sweep-pairs 1 8 32)
-        if [[ "$requested_mode" != validate-manifest && "$requested_mode" != tileops-dispatch-manifest && "$requested_mode" != vllm-sweep-windows ]]; then
+        if [[ "${FGW_MHC_COMPARE_PADDING_B4:-0}" == 1 || ( "$requested_mode" != validate-manifest && "$requested_mode" != tileops-dispatch-manifest && "$requested_mode" != vllm-sweep-windows ) ]]; then
             common+=(--batch 4)
         fi
     fi
@@ -201,6 +207,9 @@ for mode in "${modes[@]}"; do
     fi
     if [[ "$validate" == true ]]; then
         tilelang_args+=(--verify-b4-stream)
+        if [[ "${FGW_MHC_COMPARE_PADDING_B4:-0}" == 1 ]]; then
+            tilelang_args+=(--padding-sweep-b4)
+        fi
     fi
     if [[ "${2:-all}" == compare-b4 || "${2:-all}" == direct-b4 || "${2:-all}" == allocate-b4 ]]; then
         tilelang_args+=(--compare-fresh-b4)
@@ -383,32 +392,42 @@ done
 if [[ "$validate" == true && "$local_only" == false ]]; then
     python - "${validation_csvs[@]}" <<'PY'
 import csv
+import os
 from statistics import mean, median
 import sys
 
-def latencies(path):
+def latencies(path, *, variants=False):
+    groups = {}
     with open(path, newline="") as source:
-        return {(int(row["batch"]), int(row["hidden"]), int(row["pairs_per_event"]), row["order"]):
-                float(row["pair_us"]) for row in csv.DictReader(source)}
+        for row in csv.DictReader(source):
+            key = (int(row["batch"]), int(row["hidden"]), int(row["pairs_per_event"]), row["order"])
+            groups.setdefault(row["projection"] if variants else "", {})[key] = float(row["pair_us"])
+    return groups
 
+compare_padding = os.getenv("FGW_MHC_COMPARE_PADDING_B4") == "1"
 orders = ("forward", "reverse")
 ratios = {}
 paths = iter(sys.argv[1:])
 for round_id, (fgw_path, vllm_path) in enumerate(zip(paths, paths, strict=True), start=1):
-    fgw, vllm = latencies(fgw_path), latencies(vllm_path)
-    if not fgw or fgw.keys() != vllm.keys():
-        raise ValueError(f"Round {round_id} has mismatched B/H cases or event sizes")
-    for batch, hidden, count in sorted({key[:3] for key in fgw}):
-        ours = mean(fgw[batch, hidden, count, order] for order in orders)
-        baseline = mean(vllm[batch, hidden, count, order] for order in orders)
-        ratio = baseline / ours
-        ratios.setdefault((batch, hidden, count), []).append(ratio)
-        print(f"Round {round_id}, B={batch} H={hidden}, {count} pairs/event: "
-              f"candidate {ours:.3f} us, vLLM {baseline:.3f} us, {ratio:.3f}x")
+    candidates = latencies(fgw_path, variants=compare_padding)
+    (vllm,) = latencies(vllm_path).values()
+    if compare_padding and candidates.keys() != {"baseline", "skip_padding"}:
+        raise ValueError(f"Round {round_id} is missing a padding variant")
+    for projection, fgw in candidates.items():
+        if not fgw or fgw.keys() != vllm.keys():
+            raise ValueError(f"Round {round_id} has mismatched B/H cases or event sizes")
+        label = f" {projection}" if len(candidates) > 1 else ""
+        for batch, hidden, count in sorted({key[:3] for key in fgw}):
+            ours = mean(fgw[batch, hidden, count, order] for order in orders)
+            baseline = mean(vllm[batch, hidden, count, order] for order in orders)
+            ratio = baseline / ours
+            ratios.setdefault((batch, hidden, count, label), []).append(ratio)
+            print(f"Round {round_id}, B={batch} H={hidden}, {count} pairs/event:{label} "
+                  f"candidate {ours:.3f} us, vLLM {baseline:.3f} us, {ratio:.3f}x")
 
-for (batch, hidden, count), samples in ratios.items():
+for (batch, hidden, count, label), samples in ratios.items():
     wins = sum(value > 1 for value in samples)
-    print(f"B={batch} H={hidden}, {count} pairs/event: median {median(samples):.3f}x, "
+    print(f"B={batch} H={hidden}, {count} pairs/event:{label} median {median(samples):.3f}x, "
           f"range {min(samples):.3f} to {max(samples):.3f}x, wins {wins}/{len(samples)}")
 PY
 fi

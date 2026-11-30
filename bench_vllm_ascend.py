@@ -317,6 +317,8 @@ def main():
                         help="Compare 256 and 512 wide TileOPs Pre splits in one B4 process")
     parser.add_argument("--padding-pre-ab-b4", dest="runner_ab_b2", action="store_const", const="padding",
                         help="Compare normal and reduced padded-row work in B4 Pre")
+    parser.add_argument("--padding-sweep-b4", dest="runner_ab_b2", action="store_const", const="padding_sweep",
+                        help="Sweep both B4 public Pre padding variants")
     args = parser.parse_args()
     if args.tiling_only and (args.backend != "vllm" or args.merge or args.profile_dir
                              or args.split_stages or args.sweep_pairs):
@@ -372,12 +374,14 @@ def main():
     if args.batch is not None and args.sweep_pairs is None:
         parser.error("--batch requires --sweep-pairs")
     tileops_repo = os.environ.get("FGW_MHC_TILEOPS_REPO") if args.backend == "tilelang" else None
+    padding_sweep = args.runner_ab_b2 == "padding_sweep"
     if args.runner_ab_b2 and (
-        not tileops_repo or not args.verify_b4_stream or args.batch != (4 if args.runner_ab_b2 in ("k512", "padding") else 2) or args.sweep_pairs != [1]
+        not tileops_repo or not args.verify_b4_stream or args.batch != (4 if args.runner_ab_b2 in ("k512", "padding", "padding_sweep") else 2)
+        or args.sweep_pairs != ([1, 8, 32] if padding_sweep else [1])
         or not args.tileops_spec
     ):
         parser.error("Runner A/B requires TileOPs, --verify-mhc-stream, --tileops-spec, "
-                     "the matching --batch and --sweep-pairs 1")
+                     "the matching --batch and --sweep-pairs")
     if args.tileops_host_profile and not args.compare_tileops_dispatch:
         parser.error("--tileops-host-profile requires --compare-tileops-dispatch")
     if args.compare_tileops_dispatch and not tileops_repo:
@@ -442,7 +446,7 @@ def main():
         writer = csv.writer(output)
         if args.profile_dir or args.tiling_only:
             pass
-        elif args.runner_ab_b2:
+        elif args.runner_ab_b2 and not padding_sweep:
             writer.writerow(("stage", "sample", "position", "variant" if args.runner_ab_b2 in ("simd", "k512", "padding") else f"{args.runner_ab_b2}_runner", "event_us",
                              "host_enqueue_us", "host_wall_us", "caller_enqueue_cpu_us", "caller_wall_cpu_us"))
         elif args.sweep_pairs:
@@ -601,7 +605,7 @@ def main():
                 variants = {}
                 compare_simd = args.runner_ab_b2 == "simd"
                 compare_k512 = args.runner_ab_b2 == "k512"
-                compare_padding = args.runner_ab_b2 == "padding"
+                compare_padding = padding_sweep or args.runner_ab_b2 == "padding"
                 compare_kernel = compare_simd or compare_k512 or compare_padding
                 compare_pre = args.runner_ab_b2 != "post"
                 if compare_simd:
@@ -662,10 +666,12 @@ def main():
                     else:
                         os.environ[flag] = saved
                 del first, second, residual, layer_in, weights, other_pre_outputs
-                measure_runner_ab(torch, variants, (phi, x, bias), layer_out, args.repeat, args.warmup, writer, batch, hidden)
-                continue
+                if not padding_sweep:
+                    measure_runner_ab(torch, variants, (phi, x, bias), layer_out,
+                                      args.repeat, args.warmup, writer, batch, hidden)
+                    continue
 
-            if args.verify_b4_stream:
+            if args.verify_b4_stream and not padding_sweep:
                 expected_pre = residual_ref, layer_ref, post_ref
                 stream = torch.npu.Stream(device=device)
                 stream.wait_stream(torch.npu.current_stream(device))
@@ -711,6 +717,15 @@ def main():
                 pair = tilelang_pair if args.backend == "tilelang" else vllm_pair
                 projection = projection_label if args.backend == "tilelang" else ""
                 candidates = ((projection, pair),)
+                if padding_sweep:
+                    def make_pair(pre, post):
+                        def run():
+                            residual, layer_in, weights = pre(phi, x, bias)
+                            return layer_in, weights, post(layer_out, weights, residual)
+
+                        return run
+
+                    candidates = tuple((name, make_pair(*ops)) for name, ops in variants.items())
                 if args.compare_tileops_dispatch:
                     (pre_kernel,) = tileops_pre.iter_kernels()
                     (post_kernel,) = tileops_post.iter_kernels()
