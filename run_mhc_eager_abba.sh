@@ -4,6 +4,18 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 card="${1:-4}"
 repo="${2:-../TileOPs-mhc-output-check}"
+experiment="${3:-eager}"
+case "$experiment" in
+    eager)
+        toggle=TILEOPS_MHC_BOUND_EAGER
+        export TILEOPS_MHC_CPP_PRE_ALLOCATOR=0
+        ;;
+    allocator)
+        toggle=TILEOPS_MHC_CPP_PRE_ALLOCATOR
+        export TILEOPS_MHC_BOUND_EAGER=1
+        ;;
+    *) printf 'Unknown A/B experiment: %s\n' "$experiment" >&2; exit 2 ;;
+esac
 git -C "$repo" rev-parse HEAD
 test -f "$repo/src/tileops/ascend.py"
 
@@ -12,13 +24,15 @@ export FGW_MHC_TILEOPS_REPO="$repo"
 export TILEOPS_MHC_NATIVE_STORAGE_CHECK=1
 export TILEOPS_MHC_POST_NATIVE_STORAGE_CHECK=1
 export TILEOPS_MHC_NATIVE_OBSERVER=1
-prefix="mhc-eager-abba-card$card-$(date +%Y%m%d-%H%M%S)-$$"
+prefix="mhc-$experiment-abba-card$card-$(date +%Y%m%d-%H%M%S)-$$"
 files=()
 modes=(0 1 1 0)
 for i in "${!modes[@]}"; do
-    file="$prefix-round$((i + 1))-eager${modes[i]}.csv"
+    file="$prefix-round$((i + 1))-${experiment}${modes[i]}.csv"
     files+=("$file")
-    TILEOPS_MHC_BOUND_EAGER="${modes[i]}" python bench_vllm_ascend.py         --backend tilelang --projection cube_full --tileops-spec --device npu:0         --verify-mhc-stream --compare-tileops-dispatch --sweep-pairs 1 8 32 --output "$file"
+    env "$toggle=${modes[i]}" python bench_vllm_ascend.py \
+        --backend tilelang --projection cube_full --tileops-spec --device npu:0 \
+        --verify-mhc-stream --compare-tileops-dispatch --sweep-pairs 1 8 32 --output "$file"
 done
 
 python - "$prefix-results.csv" "${files[@]}" <<'PY'
