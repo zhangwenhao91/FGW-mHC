@@ -595,6 +595,28 @@ def main():
                                 name = label if len(candidates) > 1 else args.backend
                                 print(f"{name} B={batch} H={hidden} {count} pairs/event {order_label}: "
                                       f"{per_pair:.3f} us/pair", flush=True)
+                if (
+                    args.backend == "vllm" and (batch, hidden) == (4, 2560) and 32 in sizes
+                    and os.getenv("FGW_MHC_VLLM_TIMELINE") == "1"
+                ):
+                    directory = args.output.with_suffix(".timeline")
+
+                    def submit_timeline_pairs():
+                        for _ in range(31):
+                            pair()
+                        return pair()
+
+                    before = time_us(submit_timeline_pairs, torch, args.warmup, args.repeat) / 32
+                    profile_pair(pair, torch, torch_npu.profiler, directory,
+                                 args.warmup, args.profile_steps)
+                    after = time_us(submit_timeline_pairs, torch, args.warmup, args.repeat) / 32
+                    with (directory / "timing-bracket.csv").open("w", newline="", encoding="utf-8") as target:
+                        writer = csv.writer(target)
+                        writer.writerow(("batch", "hidden", "pairs_per_event", "before_us", "after_us"))
+                        writer.writerow((batch, hidden, 32, f"{before:.6f}", f"{after:.6f}"))
+                    print(f"vLLM timeline B={batch} H={hidden}: before {before:.3f}, "
+                          f"after {after:.3f} us/pair; trace {directory}", flush=True)
+                    summarize_profile(directory, "vllm", args.profile_steps)
                 if args.allocator_ab_b4:
                     fgw_mhc._USE_CPP_PRE_ALLOCATOR = original_allocator
                 if args.tileops_host_profile:

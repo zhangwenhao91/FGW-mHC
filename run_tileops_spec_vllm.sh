@@ -173,6 +173,7 @@ for mode in "${modes[@]}"; do
         run_vllm() {
             docker run --rm --pull=never --shm-size=1g "${devices[@]}" \
                 "${cann_env[@]}" -e ASCEND_RT_VISIBLE_DEVICES -e FGW_MHC_VLLM_TIMING_DIAGNOSTICS \
+                -e FGW_MHC_VLLM_TIMELINE \
                 -v /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro \
                 -v /usr/local/dcmi:/usr/local/dcmi:ro \
                 -v "$(command -v npu-smi):/usr/local/bin/npu-smi:ro" \
