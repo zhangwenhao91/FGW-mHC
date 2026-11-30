@@ -73,6 +73,46 @@ def diagnose_vllm_scheduler(submit, torch, repeat, path):
           flush=True)
 
 
+def measure_post_runner_ab(torch, pre, posts, pre_inputs, layer_out, repeat, warmup, writer):
+    residual, _, weights = pre(*pre_inputs)
+    for post in posts.values():
+        for _ in range(warmup):
+            residual_now, _, weights_now = pre(*pre_inputs)
+            post(layer_out, weights_now, residual_now)
+    torch.npu.synchronize()
+
+    def pair(post):
+        residual_now, layer, weights_now = pre(*pre_inputs)
+        return layer, post(layer_out, weights_now, residual_now)
+
+    for stage in ("pair", "pre", "post"):
+        samples = {name: [] for name in posts}
+        for index in range(repeat):
+            order = tuple(posts)
+            if index % 2:
+                order = order[::-1]
+            for position, name in enumerate(order, 1):
+                post = posts[name]
+                if stage == "pair":
+                    def submit():
+                        return pair(post)
+                elif stage == "pre":
+                    def submit():
+                        return pre(*pre_inputs)
+                else:
+                    def submit():
+                        return post(layer_out, weights, residual)
+                telemetry = []
+                time_us(submit, torch, 0, 1, telemetry=telemetry)
+                (sample,) = telemetry
+                samples[name].append(sample)
+                writer.writerow((stage, index + 1, position, name, *sample))
+        for name, rows in samples.items():
+            event, host, wall, cpu, _ = map(median, zip(*rows, strict=True))
+            print(f"B=2 H=1920 {stage} {name}: event={event:.3f}, submit={host:.3f}, "
+                  f"wall={wall:.3f}, submit_cpu={cpu:.3f} us", flush=True)
+
+
 def merge_results(tilelang_path, vllm_path, output_path, cases=CASES):
     tables = []
     projections = {}
@@ -266,6 +306,8 @@ def main():
     mode.add_argument("--backend", choices=("both", "tilelang", "vllm"), default="both")
     mode.add_argument("--merge", type=Path, nargs=2, metavar=("TILELANG_CSV", "VLLM_CSV"))
     parser.add_argument("--tileops-spec", action="store_true", help="Use TileOPs mHC manifest Sinkhorn settings")
+    parser.add_argument("--post-runner-ab-b2", action="store_true",
+                        help="Alternate two TileOPs public Post paths in one B2 process")
     args = parser.parse_args()
     if args.tiling_only and (args.backend != "vllm" or args.merge or args.profile_dir
                              or args.split_stages or args.sweep_pairs):
@@ -321,6 +363,12 @@ def main():
     if args.batch is not None and args.sweep_pairs is None:
         parser.error("--batch requires --sweep-pairs")
     tileops_repo = os.environ.get("FGW_MHC_TILEOPS_REPO") if args.backend == "tilelang" else None
+    if args.post_runner_ab_b2 and (
+        not tileops_repo or not args.verify_b4_stream or args.batch != 2 or args.sweep_pairs != [1]
+        or not args.tileops_spec
+    ):
+        parser.error("--post-runner-ab-b2 requires TileOPs, --verify-mhc-stream, --tileops-spec "
+                     "and --batch 2 --sweep-pairs 1")
     if args.tileops_host_profile and not args.compare_tileops_dispatch:
         parser.error("--tileops-host-profile requires --compare-tileops-dispatch")
     if args.compare_tileops_dispatch and not tileops_repo:
@@ -385,6 +433,9 @@ def main():
         writer = csv.writer(output)
         if args.profile_dir or args.tiling_only:
             pass
+        elif args.post_runner_ab_b2:
+            writer.writerow(("stage", "sample", "position", "post_runner", "event_us",
+                             "host_enqueue_us", "host_wall_us", "caller_enqueue_cpu_us", "caller_wall_cpu_us"))
         elif args.sweep_pairs:
             writer.writerow(("backend", "batch", "hidden", "sinkhorn_iters", "projection",
                              "pairs_per_event", "order", "pair_us"))
@@ -536,6 +587,40 @@ def main():
                     raise RuntimeError(f"vLLM AscendC failed for B={batch}, hidden={hidden}: {exc}") from exc
                 if any(not torch.isfinite(tensor).all().item() for tensor in baseline):
                     raise RuntimeError(f"Non-finite vLLM AscendC output for B={batch}, hidden={hidden}")
+
+            if args.post_runner_ab_b2:
+                posts = {}
+                flag = "TILEOPS_MHC_CPP_POST_RUNNER"
+                saved = os.environ.get(flag)
+                stream = torch.npu.Stream(device=device)
+                stream.wait_stream(torch.npu.current_stream(device))
+                try:
+                    with torch.npu.stream(stream):
+                        for enabled, name in (("0", "python"), ("1", "native")):
+                            os.environ[flag] = enabled
+                            post = MHCPostFwdOp()
+                            residual, layer_in, weights = tileops_pre(phi, x, bias)
+                            first = post(layer_out, weights, residual)
+                            second = post(layer_out, weights, residual)
+                            stream.synchronize()
+                            torch.testing.assert_close((residual, layer_in, weights, first, second),
+                                                       (residual_ref, layer_ref, post_ref, expected[2], expected[2]),
+                                                       atol=0.01, rtol=0.01)
+                            (kernel,) = post.iter_kernels()
+                            if kernel._fused is None or (kernel._run_fused is not None) != (enabled == "1"):
+                                raise RuntimeError(f"Unexpected TileOPs Post route for {name}")
+                            if first.data_ptr() == second.data_ptr():
+                                raise RuntimeError(f"{name} Post reused a live output")
+                            posts[name] = post
+                finally:
+                    if saved is None:
+                        os.environ.pop(flag, None)
+                    else:
+                        os.environ[flag] = saved
+                del first, second, residual, layer_in, weights
+                measure_post_runner_ab(torch, tileops_pre, posts, (phi, x, bias), layer_out,
+                                       args.repeat, args.warmup, writer)
+                continue
 
             if args.verify_b4_stream:
                 expected_pre = residual_ref, layer_ref, post_ref
