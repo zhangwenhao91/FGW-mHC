@@ -342,7 +342,7 @@ def main():
     if args.sweep_pairs is not None and min(args.sweep_pairs) < 1:
         parser.error("pair counts must be positive")
     if args.verify_b4_stream and (
-        args.backend != "tilelang" or args.batch not in (None, 4) or not args.sweep_pairs
+        args.backend != "tilelang" or args.batch not in (None, 1, 2, 4) or not args.sweep_pairs
         or args.projection not in ("cube_full", "tileops_tuned") or args.full_h_double_post
     ):
         parser.error("--verify-mhc-stream requires a TileLang manifest sweep with default Post")
